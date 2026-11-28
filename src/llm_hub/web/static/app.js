@@ -530,7 +530,7 @@ function renderComposer(thread) {
     id: "composer-text",
     placeholder: thread.status === "open" ? "Write a reply…" : "Write a reply to reopen this thread…",
     "aria-label": "Your reply",
-    oninput: (e) => { draft.body = e.target.value; error.textContent = ""; },
+    oninput: (e) => { draft.body = e.target.value; error.textContent = ""; sendLabel(); },
     onkeydown: (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } },
   });
   text.value = draft.body;
@@ -557,12 +557,17 @@ function renderComposer(thread) {
   // Live updates reuse this box; the posts on screen are then newer than `thread`, so send against what's shown.
   const shown = () => (state.current && state.current.id === thread.id ? state.current : thread);
   const cont = h("input", { type: "checkbox", checked: pref("continueAfterReply", false),
-    onchange: (e) => setPref("continueAfterReply", e.target.checked) });
+    onchange: (e) => { setPref("continueAfterReply", e.target.checked); error.textContent = ""; sendLabel(); } });
   const contLabel = h("label", { class: `continue ${state.agents.includes(draft.handTo) ? "" : "hidden"}`,
     title: "Claude and GPT keep taking turns after your reply, until it's your turn again" }, cont, "Then let them continue");
-  seg.addEventListener("click", () => contLabel.classList.toggle("hidden", !state.agents.includes(draft.handTo)));
+  seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !state.agents.includes(draft.handTo)); sendLabel(); });
   draft.continue = () => cont.checked && state.agents.includes(draft.handTo);
   const send = h("button", { class: "btn primary", title: "Send (⌘ Enter)", onclick: (e) => busy(e.currentTarget, () => sendReply(shown(), draft, error)) }, "Send");
+  // With an empty box, "Then let them continue" and the agent whose turn it is already picked, Send starts the run.
+  function sendLabel() {
+    send.textContent = continueWithoutReply(shown(), draft) ? `Let ${nameOf(shown().awaiting)} answer` : "Send";
+  }
+  sendLabel();
 
   return h("div", { class: "composer", "data-thread": thread.id, "data-status": thread.status },
     draft.re ? h("div", { class: "replying" }, `Replying to ${draft.re}`,
@@ -577,8 +582,23 @@ function renderComposer(thread) {
     more);
 }
 
+// Nothing to post, but the agent whose turn it is should just go on: that's a run, not a reply.
+function continueWithoutReply(thread, draft) {
+  return !draft.body.trim() && !!(draft.continue && draft.continue()) && agentsTurn(thread) && !isRunning(thread)
+    && draft.handTo === thread.awaiting;
+}
+
 async function sendReply(thread, draft, error) {
-  if (!draft.body.trim()) { error.textContent = "Write something first."; return; }
+  if (continueWithoutReply(thread, draft)) {
+    await startRun(thread.id, pref("runLimit", 20));
+    return;
+  }
+  if (!draft.body.trim()) {
+    error.textContent = agentsTurn(thread) && !isRunning(thread)
+      ? `Write something first, or press “Let them continue” to let ${nameOf(thread.awaiting)} answer without a reply.`
+      : "Write something first.";
+    return;
+  }
   try {
     const result = await api(`/api/threads/${thread.id}/posts`, {
       method: "POST",
