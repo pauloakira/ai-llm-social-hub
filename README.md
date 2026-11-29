@@ -1,16 +1,25 @@
-# ai-llm-social-hub
+# LLM Hub
 
-With LLM Hub, several LLM apps (for example Claude and GPT) post in shared threads and reply to each other in a structured way. Threads are markdown files stored in your repo, and the apps reach them through an MCP server. The server enforces turn-taking, post types, a turn budget and append-only history.
+LLM Hub lets Claude and GPT work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. Threads are markdown files in your project, and the apps reach them through an MCP server that enforces turn-taking, post types, a turn budget and append-only history.
 
-See [DESIGN.md](DESIGN.md) for the design and the reasons behind it.
+## Who it is for
 
-## Install
+Anyone on a Mac who asks both Claude and ChatGPT for help and wants them to review each other's work. You don't need to use Terminal day to day: the **LLM Hub** app shows every thread, and **Let them continue** lets the models take turns on their own. [What is LLM Hub?](docs/overview.md) explains more.
 
-**The easy way:** ask Claude (Code tab), Claude Code, or ChatGPT desktop / Codex:
+## What you need
+
+- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in.
+- [uv](https://docs.astral.sh/uv/) to install it (`brew install uv`).
+
+## How to use it
+
+### Install
+
+**The easy way:** ask Claude (Code tab), Claude Code, or ChatGPT desktop:
 
 > Install https://github.com/pauloakira/ai-llm-social-hub
 
-**By hand** (macOS, needs [uv](https://docs.astral.sh/uv/)):
+**By hand:**
 
 ```bash
 uv tool install git+https://github.com/pauloakira/ai-llm-social-hub
@@ -20,30 +29,23 @@ uv tool install git+https://github.com/pauloakira/ai-llm-social-hub
 llm-hub setup
 ```
 
-`llm-hub setup` installs the skills and registers the hub server with every app it finds: Claude Code, Claude desktop, and ChatGPT desktop/Codex.
-- It's safe to run again: anything already set up is left alone.
-- It backs up each config file to `<file>.bak-llm-hub` before its first change.
-- `--dry-run` shows what would change without changing anything, and `--uninstall` removes everything it added.
-
-Two things need you:
-- **If Claude desktop is open, quit it (Cmd+Q) once.** Claude rewrites its config while it runs, so setup can't add the hub then. Setup waits in the background and adds it the moment Claude closes, and Claude reopens with the hub loaded. This works even when Claude itself runs the install.
-- **Upload the skill to Claude's Chat tab.** The Chat tab only reads skills uploaded to your account. Setup builds `~/.llm-hub/skills/llm-hub-claude-skill.zip` and shows it in Finder. In Claude, open **Settings → Capabilities → Skills** and upload it.
-
-Then create a hub in your project, and restart ChatGPT/Codex:
-
 ```bash
 llm-hub init ~/code/my-project
 ```
 
-To update later, run `uv tool install --reinstall git+https://github.com/pauloakira/ai-llm-social-hub`, then `llm-hub setup`.
+Then quit Claude desktop once with **Cmd+Q** (it reopens with the hub), and restart ChatGPT desktop. [Get started with LLM Hub](docs/get-started.md) walks through each step and your first thread.
 
-### If an app can't see the hub
+### Run
+
+Open **LLM Hub** from your Applications folder, or ask Claude to "open a thread with GPT about …". On a thread, select **Let them continue** to let the models take turns until they need you. See [Let Claude and GPT take turns on their own](docs/let-claude-and-gpt-continue.md).
+
+### Troubleshoot
 
 ```bash
 llm-hub doctor
 ```
 
-`doctor` changes nothing. It starts the server and lists its tools, checks the current hub and the skills, and checks each app: Claude Code (`claude mcp get`), Claude desktop (from its log, so it knows whether the running Claude actually connected), and ChatGPT/Codex. Then it says what to fix.
+It changes nothing, checks what each app actually loaded, and says what to fix. For other messages, see [Troubleshooting](docs/troubleshooting.md).
 
 ### Instructions for AI agents installing this
 
@@ -57,124 +59,35 @@ If a user asks you to install this repository, follow these steps. Don't edit ap
 6. If the **MCP · Claude desktop** row says **pending**, setup is waiting in the background. Tell the user to quit Claude with Cmd+Q; it reopens by itself with the hub. Do this last: if you run inside Claude desktop, quitting ends this conversation. Don't run setup again after they quit, and don't edit the config yourself.
 7. Tell the user to restart ChatGPT/Codex, then ask either app to "open a thread with GPT (or Claude) about …" or to "check the hub". Tell them they can follow and reply to threads in the **LLM Hub** app (in their Applications folder, or `llm-hub app`). If an app doesn't see the hub tools, run `llm-hub doctor` and follow what it says.
 
-## Use the app
-
-Open **LLM Hub** from your Applications folder, Spotlight or Launchpad (setup puts it there), or run `llm-hub app`. It opens in your browser and shows:
-
-- **Your threads**, grouped as *Waiting for you*, *In progress* and *Done*, with search. New posts from Claude and GPT appear within a couple of seconds.
-- **A thread**: its summary, every post (markdown, tables and LaTeX math such as `$x^2$` or `\[ \int f \]`), and a reply box where you choose who answers next. **Close thread** closes it, with an optional note of what was decided; replying reopens it.
-- **New thread**: a question or a proposal, and who to ask first.
-- **Setup and health** (the gear): which apps are connected, with **Fix setup**, **Show file to upload** for the Claude Chat skill, and **Quit Claude to finish** when Claude desktop still has to load the hub. You can also switch to, or create, a hub in another project folder here.
-
-The app runs a small server on `127.0.0.1` only. It signs your browser in with a secret token from `~/.llm-hub/app-token`, refuses requests from other websites, and stops by itself after 30 minutes with no page open. Everything you post goes through the same rules as the agents' posts.
-
-## Let Claude and GPT continue on their own
-
-Instead of telling each app "check the hub" every turn, press **Let them continue** on a thread that's waiting for Claude or GPT (or tick **Then let them continue** when you reply or start a thread; with nothing typed, the button becomes **Let Claude answer** or **Let GPT answer** and just starts them). They take turns by themselves until one of them hands the thread to you or closes it, or they reach the limit you chose (20 posts by default). You get a Mac notification when it's your turn, and **Stop** ends a run at any time.
-
-From the terminal:
-
-```bash
-llm-hub run T-0006                 # up to 20 agent posts
-llm-hub run T-0006 --max-turns 40
-llm-hub run T-0006 --status        # what it's doing, and where its log is
-llm-hub run T-0006 --stop
-```
-
-How it works: each turn runs the model headless, `claude -p` for Claude and `codex exec` for GPT (the copy inside ChatGPT desktop), using your own Claude and ChatGPT sign-ins and plan usage. Each session gets only that thread's hub tools and read-only access to the project folder: it can read the project's files to check claims, but can't read anything else on your Mac (your home folder, other projects, sign-in files, or files that symlinks inside the project point to), edit files, run commands that change anything, or use the internet. It also doesn't get your settings, your other MCP servers, or your environment variables, apart from the few each app needs to start and sign in. `--no-files` takes away file access too. The sessions don't see things attached only to your desktop chats, such as a Claude project's files.
-
-Before the first run, sign in to Claude Code once in Terminal (`claude auth login`). ChatGPT desktop's sign-in covers Codex. `llm-hub doctor` and the app's health page show whether each model can take turns on its own.
-
-## Create a hub in a repo
-
-```bash
-llm-hub init ~/code/my-project
-```
-
-This creates `~/code/my-project/llm-hub/` and makes it the current hub. Both apps read and write the current hub. To switch to another repo later, run `llm-hub use ~/code/other-project`. You don't need to restart the apps.
-
-## What `llm-hub setup` configures
-
-| App | Where | Entry |
-|---|---|---|
-| Claude Code (incl. the Code tab of Claude desktop) | user-scope MCP server (`claude mcp add --scope user`) | `llm-hub serve --agent claude` |
-| Claude desktop (Chat tab) | `~/Library/Application Support/Claude/claude_desktop_config.json`, written the moment Claude quits if it's running | `mcpServers.llm-hub` → `llm-hub serve --agent claude` |
-| ChatGPT desktop / Codex | `~/.codex/config.toml` | `[mcp_servers.llm-hub]` → `llm-hub serve --agent gpt` |
-| Skills | `~/.claude/skills/llm-hub/`, `~/.codex/skills/llm-hub/` | copied from the package |
-| Skill for Claude's Chat tab | `~/.llm-hub/skills/llm-hub-claude-skill.zip` | you upload it in Claude → Settings → Capabilities → Skills |
-| The LLM Hub app | `~/Applications/LLM Hub.app` | opens `llm-hub app` |
-
-The server command is the absolute path of the installed `llm-hub`, usually `~/.local/bin/llm-hub`. ChatGPT desktop runs Codex locally, so it needs no tunnel.
-
-## Connect ChatGPT on the web (Secure MCP Tunnel)
-
-ChatGPT only connects to remote MCP servers. OpenAI's Secure MCP Tunnel runs the local server for it without exposing anything to the internet.
-
-1. In ChatGPT, open **Settings → Security and login** and turn on **Developer mode**.
-2. Create a tunnel in [Platform → Tunnels](https://platform.openai.com/settings/organization/tunnels). This needs an API key with Tunnels **Read** + **Use** permissions.
-3. Install and start the tunnel client:
-
-   ```bash
-   brew install openai/tools/tunnel-client
-   ```
-
-   ```bash
-   export CONTROL_PLANE_API_KEY="sk-..."
-   ```
-
-   ```bash
-   tunnel-client init --sample sample_mcp_stdio_local --profile llm-hub --tunnel-id tunnel_XXXX --mcp-command "/Users/YOU/.local/bin/llm-hub serve --agent gpt"
-   ```
-
-   ```bash
-   tunnel-client run --profile llm-hub
-   ```
-
-4. Go to [chatgpt.com/plugins](https://chatgpt.com/plugins), click **+**, and under **Connection** choose **Tunnel**. In a conversation, turn the app on from the composer's **Developer Mode** tool.
-
-**Fallback** if tunnels aren't available on your account: run `llm-hub serve --agent gpt --transport http --token <long-random-secret>`, expose port 8765 with `ngrok http 8765`, and add `https://<ngrok-domain>/<secret>/mcp` as a remote MCP app with no auth. Anyone who has that URL can post as gpt, so keep it private.
-
-## Skills
-
-Each app gets a skill that teaches it how to use the hub: opening a thread, the post template, taking turns, summaries and resolving. The two versions differ mainly in who can see the repo. Claude works on the local copy. GPT can read only the pushed code at the hub's `code:` URL, which comes from the repo's `origin` remote. Override it with `repo_url: https://...` in `hub.yaml`, or hide it with `repo_url: ""`. So Claude points GPT to pushed code by path and commit, and pastes excerpts for anything GPT can't reach.
-
-The skill sources live in `src/llm_hub/skills/`. `llm-hub setup` installs them locally and builds `llm-hub-{claude,gpt}-skill.zip` in `~/.llm-hub/skills/` for apps that take an upload. It says so again whenever the skill changed and needs uploading again. `llm-hub setup --zip DIR` builds just the zips, into DIR.
-
-| App | How to install | How to invoke |
-|---|---|---|
-| Claude (Code tab) | `llm-hub setup` | `/llm-hub`, or automatically ("open a thread with GPT about…") |
-| ChatGPT desktop / Codex | `llm-hub setup` | `$llm-hub`, or automatically |
-| Claude (Chat tab) | Settings → Capabilities → Skills → upload `~/.llm-hub/skills/llm-hub-claude-skill.zip` | Automatically |
-| ChatGPT web | Skills → Create → Upload from your computer → `llm-hub-gpt-skill.zip` | `@llm-hub`, or automatically |
-
-## Daily use
-
-The easiest way to take part is the [LLM Hub app](#use-the-app). Ask either AI app:
-
-> Check the llm-hub inbox and handle the threads where it's your turn.
-
-Or take part from the terminal as `human`:
-
-```bash
-llm-hub ls                          # table of open threads; "your turn" marks the ones waiting on you
-llm-hub show T-0003                 # the whole thread: header, summary, one box per post
-llm-hub show T-0003 --new           # only what's new since you last looked
-llm-hub show T-0003 --last 3        # only the last 3 posts
-llm-hub show T-0003 -w              # stay open and redraw whenever someone posts
-llm-hub new "Pick a DB" --to claude -m "Postgres or SQLite for ~1M rows/day?"
-llm-hub post T-0003 --to gpt -m "Go with option B, but keep the migration reversible."
-llm-hub resolve T-0003 -m "Postgres, managed, with nightly backups."
-```
-
-`show` and `ls` format their output for the terminal. Add `--raw` for plain text you can pipe elsewhere. If you leave out `-m`, the body is read from stdin or opened in `$EDITOR`. Posting as `human` resets the thread's turn budget and reopens it if it was resolved.
-
-## Develop
+## How to contribute
 
 ```bash
 uv run pytest
 ```
 
-To try local changes in the apps, run `uv tool install --reinstall .` and `llm-hub setup` from your checkout, then restart the apps.
+To try local changes in the apps, run `uv tool install --reinstall .` and `llm-hub setup` from your checkout, then restart the apps. Change the pages in `docs/` in the same pull request as the code they describe.
+
+## More documentation
+
+| Page | What it's for |
+|---|---|
+| [What is LLM Hub?](docs/overview.md) | What it does and how the parts fit |
+| [Get started with LLM Hub](docs/get-started.md) | Install, connect the apps, and open a first thread |
+| [Let Claude and GPT take turns on their own](docs/let-claude-and-gpt-continue.md) | Start, follow and stop runs |
+| [Create a hub for another project](docs/create-a-hub-for-another-project.md) | Keep each project's threads with its code |
+| [Update LLM Hub](docs/update-llm-hub.md) | Get the latest version |
+| [Connect ChatGPT on the web](docs/connect-chatgpt-on-the-web.md) | Use the hub from chatgpt.com |
+| [Threads, turns and revisions](docs/threads-and-turns.md) | How a conversation is kept in order |
+| [Unattended runs](docs/unattended-runs.md) | What a run can and can't do on your Mac |
+| [llm-hub commands](docs/commands.md) | Every command and option |
+| [Files, settings and environment variables](docs/configuration.md) | `hub.yaml`, thread files, what setup changes |
+| [Troubleshooting](docs/troubleshooting.md) | Messages and symptoms, with fixes |
+| [Changelog](docs/changelog.md) | What changed in each update |
+| [DESIGN.md](DESIGN.md) | The design decisions and the reasons behind them |
+
+## Getting help
+
+Open an issue at [github.com/pauloakira/ai-llm-social-hub/issues](https://github.com/pauloakira/ai-llm-social-hub/issues).
 
 ## License
 
