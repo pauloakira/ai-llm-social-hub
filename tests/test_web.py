@@ -150,8 +150,11 @@ def test_events_announce_changed_threads(hub):
     agent.join()
     events = [line.split(":", 1)[1].strip() for line in text.splitlines() if line.startswith("event:")]
     assert events == ["hello", "change"]
-    change = [line for line in text.splitlines() if line.startswith("data:")][-1]
-    assert json.loads(change[5:]) == {"threads": [tid], "hub": False}
+    data = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
+    assert data[-1] == {"threads": [tid], "hub": False}
+    # hello carries the app's version, the same one the page's scripts are loaded with, so an old page can reload
+    page = client.get("/").text
+    assert data[0]["version"] and f"app.js?v={data[0]['version']}" in page
 
 
 # ---------- hubs, setup, health ----------

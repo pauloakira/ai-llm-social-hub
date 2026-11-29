@@ -420,12 +420,20 @@ function renderEmptyMain() {
     h("button", { class: "btn primary", onclick: openNewThread }, icon("plus"), "New thread")));
 }
 
+function defaultHandTo(thread) {
+  const lastAgent = [...thread.posts].reverse().find((p) => p.author !== "human");
+  const handTo = thread.awaiting && thread.awaiting !== "human" && thread.awaiting !== "none" ? thread.awaiting : null;
+  return handTo || (lastAgent && state.agents.includes(lastAgent.author) ? lastAgent.author : state.agents[0] || "none");
+}
+
 function draftFor(thread) {
-  if (!state.drafts[thread.id]) {
-    const lastAgent = [...thread.posts].reverse().find((p) => p.author !== "human");
-    let handTo = thread.awaiting && thread.awaiting !== "human" && thread.awaiting !== "none" ? thread.awaiting : null;
-    handTo = handTo || (lastAgent && state.agents.includes(lastAgent.author) ? lastAgent.author : state.agents[0] || "none");
-    state.drafts[thread.id] = { body: "", handTo, type: "note", re: null, more: false };
+  const draft = state.drafts[thread.id];
+  if (!draft) {
+    state.drafts[thread.id] = { body: "", handTo: defaultHandTo(thread), type: "note", re: null, more: false, awaiting: thread.awaiting };
+  } else if (draft.awaiting !== thread.awaiting && !draft.body.trim()) {
+    // The turn moved (say an agent posted from its own app) and nothing is typed: follow it, so "Who answers
+    // next?" doesn't keep pointing at whoever it was before.
+    Object.assign(draft, { handTo: defaultHandTo(thread), re: null, awaiting: thread.awaiting });
   }
   return state.drafts[thread.id];
 }
@@ -481,7 +489,8 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   // Keep the reply box as it is when only the posts changed, so live updates don't steal the caret.
   // Moving a focused element blurs it, so swap the header and posts around it instead.
   const existing = main.querySelector(".composer");
-  if (keepComposer && existing && existing.dataset.thread === thread.id && existing.dataset.status === thread.status) {
+  const turnMoved = existing && existing.dataset.awaiting !== thread.awaiting && !draftFor(thread).body.trim();
+  if (keepComposer && existing && !turnMoved && existing.dataset.thread === thread.id && existing.dataset.status === thread.status) {
     main.querySelector(".thread-head").replaceWith(head);
     main.querySelector(".scroll").replaceWith(scroll);
   } else {
@@ -562,6 +571,7 @@ function renderComposer(thread) {
     title: "Claude and GPT keep taking turns after your reply, until it's your turn again" }, cont, "Then let them continue");
   seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !state.agents.includes(draft.handTo)); sendLabel(); });
   draft.continue = () => cont.checked && state.agents.includes(draft.handTo);
+  draft.ticked = () => cont.checked;
   const send = h("button", { class: "btn primary", title: "Send (⌘ Enter)", onclick: (e) => busy(e.currentTarget, () => sendReply(shown(), draft, error)) }, "Send");
   // With an empty box, "Then let them continue" and the agent whose turn it is already picked, Send starts the run.
   function sendLabel() {
@@ -569,7 +579,7 @@ function renderComposer(thread) {
   }
   sendLabel();
 
-  return h("div", { class: "composer", "data-thread": thread.id, "data-status": thread.status },
+  return h("div", { class: "composer", "data-thread": thread.id, "data-status": thread.status, "data-awaiting": thread.awaiting },
     draft.re ? h("div", { class: "replying" }, `Replying to ${draft.re}`,
       h("button", { class: "btn ghost small", "aria-label": "Don't reply to a specific post", onclick: () => { draft.re = null; renderThread({ keepScroll: true }); } }, icon("x"))) : null,
     text, error,
@@ -584,8 +594,8 @@ function renderComposer(thread) {
 
 // Nothing to post, but the agent whose turn it is should just go on: that's a run, not a reply.
 function continueWithoutReply(thread, draft) {
-  return !draft.body.trim() && !!(draft.continue && draft.continue()) && agentsTurn(thread) && !isRunning(thread)
-    && draft.handTo === thread.awaiting;
+  // "Who answers next?" is about a post; with none, it's whoever's turn it already is.
+  return !draft.body.trim() && !!(draft.ticked && draft.ticked()) && agentsTurn(thread) && !isRunning(thread);
 }
 
 async function sendReply(thread, draft, error) {
@@ -854,12 +864,26 @@ async function runSetup() {
 
 // ---------- live updates ----------
 
+// The version this page was loaded with. After an upgrade the server restarts with new code, and an open page would
+// keep running the old one, so reload it (keeping it only while there's unsent text).
+const PAGE_VERSION = new URL(document.querySelector('script[src*="app.js"]')?.src || location.href).searchParams.get("v");
+function appUpdated() {
+  const unsent = Object.values(state.drafts).some((d) => d.body && d.body.trim());
+  if (!unsent) return location.reload();
+  toast("LLM Hub was updated. Send or copy what you're writing, then reload the page.");
+}
+
 let events;
 function connectEvents() {
   if (events) events.close();
   let failures = 0;
   events = new EventSource("/api/events");
-  events.addEventListener("hello", () => { failures = 0; setConnected(true); });
+  events.addEventListener("hello", (event) => {
+    failures = 0;
+    setConnected(true);
+    const { version } = JSON.parse(event.data || "{}");
+    if (version && version !== PAGE_VERSION) appUpdated();
+  });
   events.addEventListener("change", async (event) => {
     const data = JSON.parse(event.data || "{}");
     if (data.hub) return boot();

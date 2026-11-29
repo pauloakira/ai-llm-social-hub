@@ -342,7 +342,7 @@ def create_app(config: AppConfig) -> Starlette:
             try:
                 previous = await run_in_threadpool(signature)
                 sent = 0
-                yield {"event": "hello", "data": "{}"}
+                yield {"event": "hello", "data": json.dumps({"version": asset_version})}  # pages reload on a change
                 while not await request.is_disconnected():
                     await asyncio.sleep(config.poll_interval)
                     current = await run_in_threadpool(signature)
