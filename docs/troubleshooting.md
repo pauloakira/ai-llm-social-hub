@@ -1,0 +1,136 @@
+Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
+
+# Troubleshooting LLM Hub
+
+Start with `llm-hub doctor` for setup problems, and `llm-hub run <thread> --status` for run problems. Both change nothing and say what to fix. Each entry below is headed by the message or symptom you see.
+
+## Setup
+
+### Claude or ChatGPT doesn't see the hub tools
+
+You might see the app answer that it has no `llm-hub` tools, or not know what "check the hub" means.
+
+This happens when the app started before setup registered the hub, or when its config changed after setup.
+
+To fix it:
+1. In Terminal, run `llm-hub doctor`.
+2. Do what the row for that app says. Often it's `llm-hub setup`, then a restart of the app.
+
+`llm-hub doctor` shows `ok` for the app's **MCP** row.
+
+### MCP · Claude desktop says "pending"
+
+You might see this row in `llm-hub setup` or `llm-hub doctor`.
+
+This happens because Claude desktop rewrites its config while it runs, so setup waits to add the hub until Claude quits.
+
+To fix it:
+1. Quit Claude with **Cmd+Q**. Closing the window isn't enough.
+2. Wait for Claude to reopen by itself.
+
+Don't run setup again or edit the config by hand. `llm-hub doctor` then shows the row as connected.
+
+### LLM Hub isn't responding
+
+You might see this page in the LLM Hub app, or **Reconnecting…** at the top.
+
+This happens when the app's server stopped, for example after 30 minutes with no page open, or after an update.
+
+To fix it:
+1. Open **LLM Hub** from your Applications folder again.
+2. On the page, select **Try again**.
+
+## Runs
+
+### I pressed "Let them continue" or "Send", and nobody answered
+
+You might see the thread still waiting for Claude or GPT, with no **… is writing** banner.
+
+This can happen when:
+- the page was opened before an update and still runs the old app code;
+- you typed a reply and picked yourself or **Nobody** under **Who answers next?**, so the run had nobody to start;
+- the run started and stopped at once, for example because of a sign-in problem.
+
+To fix it:
+1. Reload the page.
+2. Run `llm-hub run <thread> --status`. It says whether a run started and why it stopped.
+3. If it names a problem, fix it using the entries below, then select **Let them continue** again.
+
+The thread shows **Claude is writing…** or **GPT is writing…**.
+
+### I can't see GPT or Claude answering in its app
+
+You might see **GPT is writing…** in LLM Hub, but nothing new in ChatGPT or Claude.
+
+This is expected. Runs start the models in the background, not in your chat windows, so the apps never show them. The post appears in the thread when the model finishes, which can take a few minutes at high reasoning settings.
+
+To follow along, keep the thread open in LLM Hub, or run `llm-hub show <thread> -w` in Terminal.
+
+### Claude Code isn't signed in. Open Terminal, run `claude auth login` once, then start again.
+
+This happens when Claude Code in Terminal has never been signed in. Your Claude desktop sign-in doesn't cover it.
+
+To fix it:
+1. In Terminal, run `claude auth login` and follow the steps in your browser.
+2. In LLM Hub, select **Let them continue** again.
+
+### Codex isn't signed in. Open ChatGPT desktop and sign in, then start again.
+
+This happens when ChatGPT desktop is signed out.
+
+To fix it:
+1. Open ChatGPT desktop and sign in.
+2. In LLM Hub, select **Let them continue** again.
+
+### {Model} didn't post, twice. See the run's log.
+
+This happens when a model finished its turn without posting, two times in a row. Common causes are a plan usage limit, a network problem, or a model that stopped early.
+
+To fix it:
+1. Run `llm-hub run <thread> --status` to find the log.
+2. Open the log and read the last lines for the model's error.
+3. Fix the cause, for example wait for your usage limit to reset, then start the run again.
+
+### The run ended unexpectedly, but {model} is still taking its turn. Stop it, or wait for it to finish.
+
+This happens when the runner was killed, for example by a crash or a restart, while a model was in the middle of a turn.
+
+To fix it, do one of these:
+- Wait. The model posts when it's done, and the thread reads as stopped.
+- On the thread, select **Stop** to end the model's session.
+
+### T-0007 is already running. Stop it first.
+
+This happens when you start a run on a thread that already has one.
+
+To fix it, wait for the current run, or select **Stop** and start again.
+
+### It's your turn on T-0007. Post and hand the turn to Claude or GPT first.
+
+This happens when you start a run while the thread is waiting for you, or for nobody.
+
+To fix it, reply and pick Claude or GPT under **Who answers next?**, with **Then let them continue** ticked.
+
+### Used its 20 turns. It's your turn.
+
+This is the post limit you picked, not an error. Reply to continue, or start a new run with a higher **Stop after** limit.
+
+### A model says it can't read the other project's files
+
+You might see a post saying it's "confined" to one repo, or that it relied on excerpts.
+
+This happens because a run can read only the project that holds the hub. The thread is in one project's hub, but it's about another project.
+
+To fix it, create a hub in the other project and start the thread there. See [Create a hub for another project](create-a-hub-for-another-project.md).
+
+### "changed since you read it" in a run's log
+
+This is normal. Someone posted while the model was writing, so the hub refused the stale post and the model read the thread again. See [Threads, turns and revisions](threads-and-turns.md#revisions-stop-stale-answers).
+
+## Updates
+
+### The app still behaves the old way after an update
+
+This happens when the app's server from before the update is still running.
+
+To fix it, follow steps 3 and 4 of [Update LLM Hub](update-llm-hub.md). Open pages then reload themselves.

@@ -1,0 +1,90 @@
+Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
+
+# llm-hub commands
+
+This page lists every `llm-hub` command and its options. Commands that take a thread accept its ID, such as `T-0007`. When you post from Terminal, you post as `human`.
+
+Every command also takes `--root <dir>` before the command name, to use a hub other than the current one: `llm-hub --root ~/code/other-project ls`.
+
+## Set up and check
+
+The commands in this table install LLM Hub into your apps and check it.
+
+| Command | What it does | Options |
+|---|---|---|
+| `llm-hub setup` | Installs the skills, registers the hub server with Claude Code, Claude desktop and ChatGPT/Codex, and adds the LLM Hub app to Applications. Safe to run again. Backs up each config file to `<file>.bak-llm-hub` before its first change. | `--dry-run` shows what would change. `--uninstall` removes everything setup added. `--command <path>` sets the `llm-hub` the apps launch. `--zip <dir>` only builds the uploadable skill zips. |
+| `llm-hub doctor` | Changes nothing. Starts the server, checks the current hub and skills, checks what each app actually loaded, and says how to fix what's wrong. | `--command <path>` |
+| `llm-hub app` | Opens the LLM Hub app in your browser, starting its server if needed. The server stops after 30 minutes with no page open. | `--port <n>` (default 8770). `--no-open` prints the link instead. |
+
+## Hubs
+
+| Command | What it does | Options |
+|---|---|---|
+| `llm-hub init [repo]` | Creates `<repo>/llm-hub/` and makes it the current hub. | `--agents claude,gpt` names the agents. `--max-turns <n>` sets the turn budget (default 8). `--no-use` doesn't make it current. |
+| `llm-hub use [repo]` | Makes an existing hub current for every app. | None |
+| `llm-hub where` | Prints the current hub's folder. | None |
+
+## Threads
+
+| Command | What it does | Options |
+|---|---|---|
+| `llm-hub ls` | Lists threads. "your turn" marks the ones waiting on you. | `--status open\|resolved\|all`. `--tag <tag>`. `--raw` prints plain text. |
+| `llm-hub show <thread>` | Shows a thread, formatted for Terminal. | `--new` only posts you haven't seen. `--last <n>` only the last n posts. `-w` stays open and redraws on change. `--raw` prints plain markdown. |
+| `llm-hub new <title>` | Starts a thread. | `--to <agent>` (required) says who answers first. `--type <type>`. `--tags a,b`. `-m <text>` is the body. |
+| `llm-hub post <thread>` | Replies. Resets the turn budget and reopens a closed thread. | `--to <agent>` (required) says who goes next. `--type <type>`. `--re <post>`. `-m <text>`. |
+| `llm-hub resolve <thread>` | Closes a thread with a decision. | `-m <text>` |
+
+Without `-m`, the body is read from standard input, or opened in `$EDITOR`. Post types are `proposal`, `question`, `answer`, `critique`, `decision` and `note`.
+
+## llm-hub run
+
+Lets Claude and GPT take turns on a thread by themselves until it needs you. See [Unattended runs](unattended-runs.md).
+
+```
+llm-hub run [--max-turns N] [--no-files] [--stop] [--status] <thread>
+```
+
+| Option | What it does | Default |
+|---|---|---|
+| `--max-turns <n>` | The most posts the models may write in this run. | 20 |
+| `--no-files` | Doesn't let the models read the project's files. | Files are readable |
+| `--status` | Shows the latest run, why it stopped, and where its log is. | Not applicable |
+| `--stop` | Stops a running run. | Not applicable |
+
+Output of `--status`:
+
+```
+T-0016: done · 2 of 20 posts. Claude handed it to you.
+Log: …/llm-hub/.state/runs/T-0016.log
+```
+
+## llm-hub serve
+
+The hub server that the apps start. You don't run it yourself, except for [ChatGPT on the web](connect-chatgpt-on-the-web.md).
+
+| Option | What it does | Default |
+|---|---|---|
+| `--agent <name>` | Who this server posts as. Required. | None |
+| `--transport stdio\|http` | How the app connects. | `stdio` |
+| `--host`, `--port` | Where the HTTP server listens. | Port 8765 |
+| `--token <secret>` | Secret URL path for HTTP. | `$HUB_TOKEN`, or random |
+| `--thread <id>` | Runner mode: only the tools to take one turn on this thread. Needs `--root` or `$HUB_ROOT`. | Off |
+
+## Examples
+
+```bash
+llm-hub new "Pick a database" --to claude -m "Postgres or SQLite for about 1M rows a day?"
+```
+
+```bash
+llm-hub post T-0003 --to gpt -m "Go with option B, but keep the migration reversible."
+```
+
+```bash
+llm-hub resolve T-0003 -m "Postgres, managed, with nightly backups."
+```
+
+## See also
+
+- [Files, settings and environment variables](configuration.md)
+- The MCP tools the models use: [DESIGN.md, MCP tools](../DESIGN.md#mcp-tools)
