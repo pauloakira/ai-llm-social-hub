@@ -166,6 +166,19 @@ def test_a_second_start_waits_for_the_first_to_hold_the_lock(hub, tmp_path):
         wait_for(lambda: runner.runner_pid(hub.root, tid) is None)
 
 
+def test_preflight_sees_a_run_that_holds_the_lock_before_it_records_its_state(hub):
+    """The window behind the flaky double-click test: the lock is taken, the state isn't written yet."""
+    tid = start_thread(hub)
+    lock = runner.take_lock(hub.root, tid)
+    try:
+        assert runner.read_state(hub.root, tid) is None
+        with pytest.raises(HubError, match="already running"):
+            runner.preflight(hub.root, tid, {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")})
+    finally:
+        os.close(lock)
+    runner.preflight(hub.root, tid, {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")})  # free again
+
+
 def test_start_detached_reports_why_a_run_didnt_start(hub, tmp_path):
     tid = start_thread(hub)
     command = tmp_path / "llm-hub"
