@@ -20,7 +20,8 @@ from . import desktop
 from .setup import SERVER, claude_desktop, codex, skill_zip_dir, skills
 from .store import Hub, HubError
 
-TOOLS = {"inbox", "list_threads", "read_thread", "create_thread", "reply", "update_summary", "resolve", "search"}
+TOOLS = {"inbox", "list_threads", "read_thread", "create_thread", "reply", "update_summary", "update_context", "resolve",
+         "search"}
 SETUP = "Run `llm-hub setup`."
 
 

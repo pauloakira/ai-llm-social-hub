@@ -41,7 +41,7 @@ from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now
 DEFAULT_TURNS = 20
 TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
 MEMORY_TURNS = 6  # turns one agent session may take before a fresh one starts (hub.yaml `memory_turns`; 0 = off)
-HUB_TOOLS = ("read_thread", "reply", "update_summary", "resolve")
+HUB_TOOLS = ("read_thread", "reply", "update_summary", "update_context", "resolve")
 READ_TOOLS = ("Read", "Grep", "Glob")
 AUTH_ERRORS = ("Not logged in", "Please run /login", "Failed to authenticate", "OAuth session expired", "401 Unauthorized")
 # A session that has grown too big for the model: retire it so the next turn starts fresh.

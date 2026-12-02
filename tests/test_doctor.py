@@ -39,7 +39,7 @@ def test_server_self_test_talks_to_the_real_server(tmp_path):
     wrapper.chmod(0o755)
     check = doctor.server_self_test(str(wrapper))
     assert check.status == "ok", check
-    assert "8 tools" in check.detail
+    assert "9 tools" in check.detail
 
 
 def test_server_self_test_reports_a_broken_command(tmp_path):

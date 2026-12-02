@@ -126,6 +126,7 @@ const state = {
   current: null,        // the open thread (full)
   view: "thread",       // thread | health
   drafts: {},           // thread id -> { body, handTo, type, re }
+  contextOpen: {},      // thread id -> whether its background is expanded
   health: null,
   healthLoading: false,
   setupSteps: null,
@@ -471,6 +472,7 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
       h("div", {}, h("b", {}, thread.decision ? `Closed${by} · decision` : `Closed${by}`),
         thread.decision ? markdown(thread.decision) : h("div", { class: "md" }, "Reply below to reopen it."))));
   }
+  body.push(renderContext(thread));
   if (thread.summary) {
     body.push(h("section", { class: "summary" }, h("h2", {}, `Summary${thread.summary_by ? ` · by ${nameOf(thread.summary_by)}` : ""}`), markdown(thread.summary)));
   }
@@ -499,6 +501,58 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   if (keepScroll && !atBottom) scroll.scrollTop = scrollTop;
   else if (thread.first_unread && thread.first_unread !== thread.posts[0].id) document.getElementById(`post-${thread.first_unread}`)?.scrollIntoView({ block: "start" });
   else scroll.scrollTop = scroll.scrollHeight;
+}
+
+// The thread's background (its Context section): what Claude and GPT need to know without your chat.
+const CONTEXT_HELP = "What Claude and GPT need to know to work on this without your chat: the goal, what's decided and why, limits, the files that matter, what was ruled out, and open questions. Don't put passwords, keys or other secrets here.";
+
+function renderContext(thread) {
+  if (!thread.context) {
+    return h("div", { class: "context-empty" },
+      h("button", { class: "btn ghost small", title: CONTEXT_HELP, onclick: () => openContext(thread) }, icon("plus"), "Add background"));
+  }
+  const by = thread.context_by ? ` · by ${nameOf(thread.context_by)}` : "";
+  const details = h("details", { class: "context", open: state.contextOpen[thread.id] === true,
+    ontoggle: () => { state.contextOpen[thread.id] = details.open; } },
+    h("summary", {},
+      h("span", { class: "title" }, `Background${by}`),
+      h("button", { class: "btn ghost small", onclick: (e) => { e.preventDefault(); openContext(thread); } }, "Edit")),
+    markdown(thread.context));
+  return details;
+}
+
+function openContext(thread) {
+  const original = thread.context || "";
+  let revision = thread.revision;
+  const text = h("textarea", { rows: 16, class: "context-editor", placeholder: "**Goal:** …\n**Decided:** …\n**Limits:** …\n**Files:** …\n**Ruled out:** …\n**Open questions:** …" });
+  text.value = original;
+  const error = h("div", { class: "error-text", role: "alert" });
+  dialog(original ? "Edit background" : "Add background", CONTEXT_HELP,
+    h("div", {}, text, error),
+    (close) => [
+      h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
+        const save = () => api(`/api/threads/${thread.id}/context`, { method: "POST", body: { context: text.value, expected_revision: revision } });
+        try {
+          try {
+            await save();
+          } catch (err) {
+            if (err.status !== 409) throw err;
+            const fresh = await api(`/api/threads/${thread.id}`);
+            revision = fresh.revision;
+            if ((fresh.context || "") !== original) {
+              error.textContent = `${nameOf(fresh.context_by || "none")} changed the background while you were editing. Save again to replace their version with yours, or cancel to keep theirs.`;
+              return;
+            }
+            await save(); // only posts were added meanwhile: nothing of theirs to overwrite
+          }
+          close();
+          toast(text.value.trim() ? "Background saved" : "Background removed");
+          state.contextOpen[thread.id] = true;
+          await openThread(thread.id);
+        } catch (err) { error.textContent = err.message; }
+      }) }, "Save"),
+    ]);
 }
 
 function renderPost(post, thread) {

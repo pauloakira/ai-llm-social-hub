@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from .server import build_server, format_header, format_line, format_post
+from .server import build_server, format_context, format_header, format_line, format_post
 from .store import HUMAN, POST_TYPES, Hub, HubError
 from .view import render_thread, render_thread_list
 
@@ -283,6 +283,8 @@ def _show_once(hub: Hub, args: argparse.Namespace, console: Console) -> Path | N
         posts = posts[-args.last :]
     if args.raw:
         print(format_header(thread))
+        if context := format_context(thread):
+            print("\n" + context)
         print("\n## Summary\n\n" + (thread.summary or "_No summary yet._"))
         print("\n## Posts\n")
         print("\n\n".join(format_post(p) for p in posts) or "_No new posts._")
@@ -314,10 +316,28 @@ def cmd_show(args: argparse.Namespace) -> None:
         pass
 
 
+def _context(value: str | None) -> str | None:
+    """--context takes a file path (a brief written elsewhere) or the text itself."""
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    try:
+        is_file = "\n" not in value and path.is_file()
+    except (OSError, ValueError):  # e.g. text too long to be a file name
+        is_file = False
+    if not is_file:
+        return value
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HubError(f"Can't read {path}: {exc}") from exc
+
+
 def cmd_new(args: argparse.Namespace) -> None:
     hub = Hub(resolve_root(args.root))
     tags = args.tags.split(",") if args.tags else []
-    thread = hub.create_thread(HUMAN, args.title, _body(args), args.to, args.type, tags)
+    context = _context(args.context)
+    thread = hub.create_thread(HUMAN, args.title, _body(args), args.to, args.type, tags, context=context)
     print(f"Created {thread.id} · {thread.title} → {args.to}")
 
 
@@ -413,6 +433,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--type", default="question", choices=POST_TYPES)
     p.add_argument("--tags")
     p.add_argument("-m", "--message", help=body_help)
+    p.add_argument("-c", "--context", metavar="FILE_OR_TEXT",
+                   help="background pinned above the summary: a file to read, or the text itself")
     p.set_defaults(func=cmd_new)
 
     p = sub.add_parser("post", help="reply as the human (also reopens resolved threads)")

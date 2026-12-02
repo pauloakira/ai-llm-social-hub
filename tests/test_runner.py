@@ -316,7 +316,7 @@ def test_real_agent_commands_are_locked_down(tmp_path, monkeypatch):
     # Read/Grep/Glob must not be pre-approved: approved, they'd read the whole disk instead of the project
     allowed = claude[claude.index("--allowedTools") + 1].split(",")
     assert set(allowed) == {"mcp__llm-hub__read_thread", "mcp__llm-hub__reply", "mcp__llm-hub__update_summary",
-                            "mcp__llm-hub__resolve"}
+                            "mcp__llm-hub__update_context", "mcp__llm-hub__resolve"}
     assert claude[claude.index("--permission-mode") + 1] == "dontAsk"
     assert claude[claude.index("--setting-sources") + 1] == ""
     config = json.loads(claude[claude.index("--mcp-config") + 1])
