@@ -115,6 +115,8 @@ def _decision(thread: Thread) -> str | None:
 def _thread_full(hub: Hub, thread: Thread, first_unread: str | None) -> dict:
     return {
         **_thread_summary(hub, thread),
+        "context": thread.context,
+        "context_by": thread.meta.get("context_by"),
         "summary": thread.summary,
         "summary_by": thread.meta.get("summary_by"),
         "related": thread.meta.get("related") or [],
@@ -263,18 +265,20 @@ def create_app(config: AppConfig) -> Starlette:
             tags = [t.strip() for t in tags.split(",") if t.strip()]
         thread = current.create_thread(
             HUMAN, str(data.get("title", "")), str(data.get("body", "")), str(data.get("to", "")),
-            str(data.get("type") or "question"), tags,
+            str(data.get("type") or "question"), tags, context=str(data.get("context") or ""),
         )
         return JSONResponse({"id": thread.id}, status_code=201)
 
-    def check_revision(current: Hub, tid: str, expected) -> JSONResponse | None:
+    def check_revision(
+        current: Hub, tid: str, expected,
+        message: str = "Someone posted while you were writing. Read the new post, then send again.",
+    ) -> JSONResponse | None:
         """The store lets the human write at any time; the app still refuses to post over news you haven't seen."""
         if expected is None:
             return None
         thread = current.get(tid)
         if int(expected) != thread.revision:
-            return _error("Someone posted while you were writing. Read the new post, then send again.", 409,
-                          code="changed", revision=thread.revision)
+            return _error(message, 409, code="changed", revision=thread.revision)
         return None
 
     async def reply(request: Request) -> Response:
@@ -288,6 +292,16 @@ def create_app(config: AppConfig) -> Starlette:
             str(data.get("type") or "note"), data.get("re") or None,
         )
         return JSONResponse({"post": _post(post), "revision": thread.revision, "notes": notes}, status_code=201)
+
+    async def update_context(request: Request) -> Response:
+        current = hub()
+        tid = request.path_params["tid"]
+        data = await body_of(request)
+        message = "The thread changed while you were editing the background."
+        if conflict := check_revision(current, tid, data.get("expected_revision"), message):
+            return conflict
+        thread = current.update_context(tid, str(data.get("context", "")), HUMAN)
+        return JSONResponse({"revision": thread.revision, "context": thread.context})
 
     async def resolve(request: Request) -> Response:
         current = hub()
@@ -418,6 +432,7 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads", api(create_thread), methods=["POST"]),
         Route("/api/threads/{tid}", api(get_thread)),
         Route("/api/threads/{tid}/posts", api(reply), methods=["POST"]),
+        Route("/api/threads/{tid}/context", api(update_context), methods=["POST"]),
         Route("/api/threads/{tid}/resolve", api(resolve), methods=["POST"]),
         Route("/api/threads/{tid}/run", api(start_run), methods=["POST"]),
         Route("/api/threads/{tid}/run/stop", api(stop_run), methods=["POST"]),
