@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import handoff
 from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now
 
 DEFAULT_TURNS = 20
@@ -50,7 +51,7 @@ CONTEXT_ERRORS = ("Prompt is too long", "context_length_exceeded", "ran out of r
 
 PROMPT = """It's your turn ({agent}) on LLM Hub thread {thread}. You are running unattended: nobody reads this session, \
 so if you need something from the human, ask in the thread and hand the turn to human.
-{memory}
+{memory}{background}
 1. Call read_thread('{thread}').
 2. {files}
 3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to the other agent, or to \
@@ -155,6 +156,11 @@ class Agent:
         """The folder the agent's session runs in (and is saved under)."""
         return Path(repo)
 
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        """A one-shot command that answers the prompt on stdin with no tools, no MCP servers and nothing saved (used
+        to summarize a chat transcript). Its answer is on stdout, or in `output` when the CLI writes it there."""
+        raise NotImplementedError
+
     def env(self) -> dict[str, str]:
         return agent_env(self.env_prefixes)
 
@@ -186,6 +192,12 @@ class ClaudeAgent(Agent):
 
     def new_session(self) -> Session:
         return Session(str(uuid.uuid4()))  # Claude lets us choose the ID up front
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        # No tools at all, an empty MCP config, no settings, nothing saved; the prompt comes on stdin, so the chat
+        # excerpt never shows up in the process list.
+        return [self.exe, "-p", "--tools", "", "--mcp-config", json.dumps({"mcpServers": {}}), "--strict-mcp-config",
+                "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence"]
 
     def login_problem(self) -> str | None:
         if not self.exe:
@@ -243,6 +255,21 @@ class CodexAgent(Agent):
 
     def workdir(self, repo: Path, files: bool) -> Path:
         return Path(repo) if files else no_files_dir()
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        # Codex can't be given no tools, so its shell gets the same profile as a run, reading only system files and
+        # the empty `workdir`, with no network, no MCP servers (--ignore-user-config) and nothing saved. The prompt
+        # comes on stdin ("-"); the answer alone goes to `output`.
+        table = "{" + f'":minimal"="read", {json.dumps(str(workdir))}="read"' + "}"
+        cmd = [self.exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-C", str(workdir),
+               "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}",
+               "-c", f'default_permissions="{CODEX_PROFILE}"',
+               "-c", 'shell_environment_policy.inherit="core"',
+               "-c", 'approval_policy="never"']
+        for key, value in codex_model_settings().items():
+            cmd += ["-c", f"{key}={json.dumps(value)}"]
+        # A summary doesn't need the user's top reasoning effort, which can take many minutes.
+        return [*cmd, "-c", 'model_reasoning_effort="medium"', "-o", str(output), "-"]
 
     def session_id(self, output: str, session: Session) -> str | None:
         """Codex picks a new session's ID itself and prints it in its header ("session id: …")."""
@@ -623,6 +650,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
     try:
         with log.open("a") as out:
             out.write(f"\n=== run started {time.strftime('%Y-%m-%d %H:%M:%S')} · up to {max_turns} agent posts ===\n")
+            note = lambda line: (out.write(line + "\n"), out.flush())  # noqa: E731
+            handoff.build(hub, tid, agents, log=note)  # briefs of the chats that started the thread
             for _ in range(max_turns * 2 + 4):  # a safety net; the budget and the checks below end the run first
                 if stopping[0]:
                     return finish("stopped", "Stopped. The thread is as the agents left it.")
@@ -650,9 +679,12 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 if agent.remembers and session_turns:
                     saved = sessions.get(awaiting, files, session_dir, session_turns)
                     session = Session(saved["id"], resume=True) if saved else agent.new_session()
+                if handoff.stale(hub, tid):  # the human went on in that chat: summarize it again
+                    handoff.build(hub, tid, agents, log=note)
                 prompt = PROMPT.format(agent=awaiting, thread=tid, left=max(1, max_turns - state.posts),
                                        files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent),
-                                       memory=RESUMED if session and session.resume else "")
+                                       memory=RESUMED if session and session.resume else "",
+                                       background=background(hub, tid, files))
                 mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", awaiting, "--thread", tid]
                 update(agent=awaiting)
                 how = f" · resuming session {session.id}" if session and session.resume else ""
@@ -709,6 +741,15 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
         if child:  # never leave an agent running behind a run that ended (a crash, Ctrl-C)
             kill_group(child[0].pid, grace=1.0)
             state.agent_pgid = 0
+
+
+def background(hub: Hub, tid: str, files: bool) -> str:
+    """The part of a turn's prompt about the briefs of the human's chats; never fails a turn."""
+    try:
+        text = handoff.for_prompt(hub.root, tid, files) if handoff.enabled(hub) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return f"\n{text}" if text else ""
 
 
 def remember(sessions: SessionStore, agent: Agent, files: bool, session: Session, output: str, workdir: Path,

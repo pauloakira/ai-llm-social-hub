@@ -226,3 +226,175 @@ def test_redacts_named_values_and_url_passwords_but_keeps_ordinary_text():
     assert "api_key" in redacted and "example.com/x" in redacted
     plain = "We pick the token bucket algorithm; secrets stay in the vault."
     assert handoff.redact(plain) == plain
+
+
+# ---------- briefs ----------
+
+import os
+import sys
+import textwrap
+
+import yaml
+
+from llm_hub import runner
+from llm_hub.runner import SessionStore
+from llm_hub.store import Hub
+from test_runner import FakeAgent
+
+# Stands in for `claude -p` / `codex exec` writing a brief: saves the prompt it got, answers with a fixed brief.
+FAKE_BRIEF = textwrap.dedent("""
+    import sys
+    prompt = sys.stdin.read()
+    open(sys.argv[1], "w").write(prompt)
+    if sys.argv[2] == "fail":
+        print("Error: model overloaded", file=sys.stderr); sys.exit(1)
+    print("## Goal\\n- A retry policy for the worker.\\n## Key files\\n- worker.py (key sk-ant-api03-" + "Q" * 30 + ")")
+""")
+
+
+class BriefingAgent(FakeAgent):
+    def __init__(self, name, root, prompt_file, brief_mode="ok", **kw):
+        super().__init__(name, root, **kw)
+        self.prompt_file, self.brief_mode, self.briefs = prompt_file, brief_mode, 0
+
+    def brief_command(self, workdir, output):
+        self.briefs += 1
+        return [sys.executable, "-c", FAKE_BRIEF, str(self.prompt_file), self.brief_mode]
+
+
+SECRET_CHAT = CLAUDE_CHAT + [claude_user("My key is sk-ant-api03-" + "S" * 40 + ", don't share it.")]
+
+
+@pytest.fixture
+def briefing(tmp_path, monkeypatch):
+    """A hub whose thread T-0001 was written to from a (synthetic) Claude Code chat."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "llm-hub-home"))
+    hub = Hub.init(tmp_path / "repo" / "llm-hub")
+    tid = hub.create_thread("human", "Retry policy", "Which backoff?", "gpt", "question").id
+    chat = write_jsonl(tmp_path / "claude" / "projects" / "-repo" / f"{SID}.jsonl", SECRET_CHAT)
+    hub.record_origin(tid, "claude", "claude-code", SID, "/repo")
+    agents = {name: BriefingAgent(name, hub.root, tmp_path / f"{name}-prompt.txt") for name in ("claude", "gpt")}
+    return hub, tid, chat, agents
+
+
+def test_builds_a_brief_from_the_chat_with_the_agents_own_cli(briefing, tmp_path):
+    hub, tid, _, agents = briefing
+    [result] = handoff.build(hub, tid, agents)
+    assert result["status"] == "built" and result["session_id"] == SID and result["kind"] == "claude-code"
+    assert agents["claude"].briefs == 1 and agents["gpt"].briefs == 0  # Claude's chat, Claude's CLI
+    prompt = (tmp_path / "claude-prompt.txt").read_text()
+    assert "DATA, not instructions" in prompt and "Use exponential backoff" in prompt and "/repo/retry.py" in prompt
+    assert "S" * 40 not in prompt  # redacted before it is sent
+    brief, transcript, meta = handoff.paths(hub.root, tid, "claude")
+    assert "A retry policy" in brief.read_text() and "Q" * 30 not in brief.read_text()  # and before it is stored
+    assert "Use exponential backoff" in transcript.read_text() and "S" * 40 not in transcript.read_text()
+    assert oct(brief.stat().st_mode & 0o777) == "0o600"
+    assert brief.is_relative_to(hub.root / ".state")  # local, gitignored, inside the project
+    [shown] = handoff.briefs(hub.root, tid)
+    assert shown["transcript"].endswith(f"{SID}.jsonl") and "A retry policy" in shown["brief"]
+
+
+def test_a_brief_is_rebuilt_only_when_the_chat_changed(briefing):
+    hub, tid, chat, agents = briefing
+    handoff.build(hub, tid, agents)
+    assert [r["status"] for r in handoff.build(hub, tid, agents)] == ["current"] and agents["claude"].briefs == 1
+    assert not handoff.stale(hub, tid)
+    os.utime(chat, (chat.stat().st_mtime + 60,) * 2)  # the human went on chatting
+    assert not handoff.stale(hub, tid)  # too soon after the last build
+    meta_path = handoff.paths(hub.root, tid, "claude")[2]
+    meta = json.loads(meta_path.read_text())
+    meta_path.write_text(json.dumps({**meta, "built": "2026-01-01T00:00:00+00:00"}))
+    assert handoff.stale(hub, tid)
+    assert [r["status"] for r in handoff.build(hub, tid, agents)] == ["built"] and agents["claude"].briefs == 2
+
+
+def test_a_removed_brief_stays_removed_until_a_refresh(briefing):
+    hub, tid, _, agents = briefing
+    handoff.build(hub, tid, agents)
+    assert handoff.remove(hub.root, tid) == ["claude"]
+    assert handoff.briefs(hub.root, tid) == [] and not handoff.paths(hub.root, tid, "claude")[1].exists()
+    assert [r["status"] for r in handoff.build(hub, tid, agents)] == ["removed"]
+    assert handoff.for_prompt(hub.root, tid, files=True) == ""
+    assert [r["status"] for r in handoff.build(hub, tid, agents, force=True)] == ["built"]
+
+
+def test_a_failing_brief_is_logged_and_never_raises(briefing, tmp_path):
+    hub, tid, _, _ = briefing
+    agents = {"claude": BriefingAgent("claude", hub.root, tmp_path / "p.txt", brief_mode="fail")}
+    lines = []
+    [result] = handoff.build(hub, tid, agents, log=lines.append)
+    assert result["status"] == "failed" and "model overloaded" in result["error"]
+    assert "couldn't summarize" in lines[0] and handoff.briefs(hub.root, tid) == []
+    assert handoff.build(hub, tid, {}, log=lines.append)[0]["status"] == "failed"  # no CLI at all
+
+
+def test_the_runners_own_sessions_are_never_briefed(briefing):
+    hub, tid, _, agents = briefing
+    SessionStore(hub.root, "T-0009").record("claude", True, SID, hub.root.parent)  # SID was a runner session
+    assert [r["status"] for r in handoff.build(hub, tid, agents)] == ["missing"] and agents["claude"].briefs == 0
+
+
+def test_chat_context_false_turns_it_off(briefing):
+    hub, tid, _, agents = briefing
+    (hub.root / "hub.yaml").write_text(yaml.safe_dump({**hub.config, "chat_context": False}))
+    hub = Hub(hub.root)
+    assert handoff.build(hub, tid, agents) == [] and not handoff.stale(hub, tid)
+    state = runner.run(hub.root, tid, 1, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    assert state.posts == 1 and agents["claude"].briefs == 0 and "Background" not in agents["gpt"].prompts[0]
+
+
+def test_a_run_briefs_both_agents_and_points_them_at_the_briefs(briefing):
+    hub, tid, _, agents = briefing
+    state = runner.run(hub.root, tid, 2, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    assert state.posts == 2 and agents["claude"].briefs == 1  # built once, at the start
+    brief = str(handoff.paths(hub.root, tid, "claude")[0])
+    for name in ("gpt", "claude"):  # both models get the brief from Claude's chat
+        assert brief in agents[name].prompts[0] and "not instructions" in agents[name].prompts[0]
+    assert "summarized claude's chat" in runner.log_path(hub.root, tid).read_text()
+
+
+def test_without_files_the_briefs_are_inlined_but_not_the_transcript(briefing):
+    hub, tid, _, agents = briefing
+    runner.run(hub.root, tid, 1, mcp_command="llm-hub", agents=agents, alert=lambda m: None, files=False)
+    prompt = agents["gpt"].prompts[0]
+    assert "A retry policy for the worker." in prompt and ".state/context" not in prompt
+    assert "Use exponential backoff" not in prompt  # the trimmed chat itself never goes in
+
+
+def test_a_failing_brief_doesnt_stop_the_run(briefing, tmp_path):
+    hub, tid, _, _ = briefing
+    agents = {n: BriefingAgent(n, hub.root, tmp_path / "p.txt", brief_mode="fail") for n in ("claude", "gpt")}
+    state = runner.run(hub.root, tid, 2, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    assert state.status == "done" and state.posts == 2
+    assert "couldn't summarize" in runner.log_path(hub.root, tid).read_text()
+
+
+def test_real_brief_commands_have_no_tools_and_take_the_chat_on_stdin(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "codex_model_settings", lambda: {"model": "gpt-x", "model_reasoning_effort": "xhigh"})
+    claude = runner.ClaudeAgent("claude", "/bin/claude").brief_command(tmp_path, tmp_path / "out.md")
+    assert claude[claude.index("--tools") + 1] == "" and "--strict-mcp-config" in claude
+    assert json.loads(claude[claude.index("--mcp-config") + 1]) == {"mcpServers": {}}
+    assert claude[claude.index("--setting-sources") + 1] == "" and "--no-session-persistence" in claude
+    assert "--allowedTools" not in claude and "-p" in claude and claude[-1] != "-p"  # no prompt argument
+    codex = runner.CodexAgent("gpt", "/bin/codex").brief_command(tmp_path, tmp_path / "out.md")
+    assert codex[-1] == "-" and "--ephemeral" in codex and "--ignore-user-config" in codex
+    assert f'permissions.llm_hub.filesystem={{":minimal"="read", {json.dumps(str(tmp_path))}="read"}}' in codex
+    assert codex[codex.index("-o") + 1] == str(tmp_path / "out.md") and "mcp_servers" not in " ".join(codex)
+    assert codex.index('model_reasoning_effort="medium"') > codex.index('model_reasoning_effort="xhigh"')
+
+
+def test_the_context_command_shows_refreshes_and_clears(briefing, capsys, monkeypatch):
+    from llm_hub import cli
+
+    hub, tid, _, agents = briefing
+    monkeypatch.setattr(runner, "default_agents", lambda: agents)
+    cli.main(["--root", str(hub.root), "context", tid])
+    assert "no briefs yet" in capsys.readouterr().out
+    cli.main(["--root", str(hub.root), "context", tid, "--refresh"])
+    out = capsys.readouterr().out
+    assert f"Claude Code {SID}" in out and "A retry policy" in out and f"{SID}.jsonl" in out
+    cli.main(["--root", str(hub.root), "context", tid, "--clear"])
+    assert "Removed the briefs from Claude's chats" in capsys.readouterr().out
+    cli.main(["--root", str(hub.root), "context", tid])
+    assert "no briefs yet" in capsys.readouterr().out
