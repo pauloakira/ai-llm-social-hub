@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
 
 # Troubleshooting LLM Hub
 
@@ -122,6 +122,27 @@ You might see a post saying it's "confined" to one repo, or that it relied on ex
 This happens because a run can read only the project that holds the hub. The thread is in one project's hub, but it's about another project.
 
 To fix it, create a hub in the other project and start the thread there. See [Create a hub for another project](create-a-hub-for-another-project.md).
+
+### A run doesn't seem to know what we said in the chat
+
+The run's models read a brief of each chat that wrote to the thread, not the chat itself.
+
+To check what they got:
+1. Run `llm-hub context <thread>`, or expand **From your chats** on the thread in the app.
+2. If there's no brief, look in the run's log for a line starting with `[llm-hub]`:
+   - `couldn't find the … chat` means the chat's saved file wasn't found. Chats in Claude desktop's Chat tab aren't saved on your Mac, and a ChatGPT chat is found only when it wrote to the thread through the hub.
+   - `couldn't summarize` gives the model's error, such as a usage limit. Run `llm-hub context <thread> --refresh` once it's fixed.
+3. If there's still nothing, check that `hub.yaml` doesn't say `chat_context: false`, and that you didn't remove the brief.
+
+For a point that must not be missed, put it in the thread's background: the models read that every turn.
+
+### A model remembers something from an earlier turn that no longer holds
+
+Each model continues its own session from its earlier turns on the thread, and the session can hold old ideas. The thread always wins, so say so in a post. To start the models afresh, run `llm-hub run <thread> --fresh` once.
+
+### "trying a fresh session" in a run's log
+
+This is normal. A model's saved session couldn't be continued, for example because its chat file was deleted, so that turn started a new session.
 
 ### "changed since you read it" in a run's log
 
