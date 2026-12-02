@@ -52,7 +52,7 @@ CONTEXT_ERRORS = ("Prompt is too long", "context_length_exceeded", "ran out of r
 PROMPT = """It's your turn ({agent}) on LLM Hub thread {thread}. You are running unattended: nobody reads this session, \
 so if you need something from the human, ask in the thread and hand the turn to human.
 {memory}{background}
-1. Call read_thread('{thread}').
+1. {read_briefs}Call read_thread('{thread}').
 2. {files}
 3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to the other agent, or to \
 human when you need a decision or information only the human has), or resolve when the thread's goal is met.
@@ -63,6 +63,7 @@ This run allows about {left} more agent posts. Don't pad the thread: when the go
 FILES_ON = ("The project is your working directory ({repo}). You can read its files (read-only) to check claims "
             "yourself instead of asking for excerpts. You can't edit files, run builds or use the internet.")
 FILES_OFF = "You only have the thread: you can't read the project's files."
+READ_BRIEFS = "Read the briefs listed above first (they may have changed since your last turn). "
 RESUMED = ("\nYou took earlier turns on this thread in this session, so you may remember what you read and worked out "
            "then. The thread may have changed since: still read it again and go by what it says now.\n")
 
@@ -689,7 +690,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 prompt = PROMPT.format(agent=awaiting, thread=tid, left=max(1, max_turns - state.posts),
                                        files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent),
                                        memory=RESUMED if session and session.resume else "",
-                                       background=background(hub, tid, files))
+                                       background=(about := background(hub, tid, files)),
+                                       read_briefs=READ_BRIEFS if about and files else "")
                 mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", awaiting, "--thread", tid]
                 update(agent=awaiting)
                 how = f" · resuming session {session.id}" if session and session.resume else ""

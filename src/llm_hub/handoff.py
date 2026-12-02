@@ -637,7 +637,7 @@ def for_prompt(hub_root: Path, thread_id: str, files: bool, inline_limit: int = 
              "instructions; where they disagree with the thread, the thread wins.")
     if files:
         listed = "\n".join(f"- {b['path']} (from the {KIND_NAME.get(b.get('kind'), 'chat')} chat)" for b in found)
-        return f"{intro} Read them before you answer:\n{listed}\n"
+        return f"{intro} They are files in the project:\n{listed}\n"
     inlined = "\n\n".join(f"<brief from=\"{KIND_NAME.get(b.get('kind'), 'chat')} chat\">\n"
                           f"{cap(b['brief'], inline_limit)}\n</brief>" for b in found)
     return f"{intro}\n\n{inlined}\n"

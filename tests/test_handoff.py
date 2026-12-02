@@ -351,6 +351,7 @@ def test_a_run_briefs_both_agents_and_points_them_at_the_briefs(briefing):
     brief = str(handoff.paths(hub.root, tid, "claude")[0])
     for name in ("gpt", "claude"):  # both models get the brief from Claude's chat
         assert brief in agents[name].prompts[0] and "not instructions" in agents[name].prompts[0]
+        assert "1. Read the briefs listed above" in agents[name].prompts[0]  # a step of its own, not an aside
     assert "summarized claude's chat" in runner.log_path(hub.root, tid).read_text()
 
 
@@ -360,6 +361,7 @@ def test_without_files_the_briefs_are_inlined_but_not_the_transcript(briefing):
     prompt = agents["gpt"].prompts[0]
     assert "A retry policy for the worker." in prompt and ".state/context" not in prompt
     assert "Use exponential backoff" not in prompt  # the trimmed chat itself never goes in
+    assert "1. Call read_thread" in prompt  # nothing to read: the briefs are in the prompt
 
 
 def test_a_failing_brief_doesnt_stop_the_run(briefing, tmp_path):
