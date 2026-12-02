@@ -257,7 +257,8 @@ def cmd_run(args: argparse.Namespace) -> None:
             print(f"{time.strftime('%H:%M:%S')} {runner.display(state.agent)} is taking a turn…", flush=True)
         shown[0] = state.agent
 
-    state = runner.run(root, args.thread, args.max_turns, mcp_command=command, files=not args.no_files, on_change=show)
+    state = runner.run(root, args.thread, args.max_turns, mcp_command=command, files=not args.no_files, on_change=show,
+                       fresh=args.fresh)
     print(f"{state.status}: {state.reason} ({state.posts} agent posts)")
 
 
@@ -384,6 +385,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("thread")
     p.add_argument("--max-turns", type=int, default=20, help="most agent posts in this run (default: 20)")
     p.add_argument("--no-files", action="store_true", help="don't let the agents read the project's files")
+    p.add_argument("--fresh", action="store_true",
+                   help="start each agent in a new session, forgetting its earlier turns on this thread")
     p.add_argument("--stop", action="store_true", help="stop a running run")
     p.add_argument("--status", action="store_true", help="show the latest run and where its log is")
     p.set_defaults(func=cmd_run)

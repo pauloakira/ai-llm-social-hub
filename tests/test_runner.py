@@ -5,50 +5,83 @@ import subprocess
 import sys
 import textwrap
 import time
+import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
 from llm_hub import runner
-from llm_hub.runner import Agent, ClaudeAgent, CodexAgent, RunState
+from llm_hub.runner import Agent, ClaudeAgent, CodexAgent, RunState, Session, SessionStore
 from llm_hub.store import Hub, HubError
 
 # Stands in for `claude -p` / `codex exec`: takes one turn through the store, the way the real agents do via MCP.
 FAKE_TURN = textwrap.dedent("""
-    import sys, time
+    import sys, time, uuid
     from pathlib import Path
     from llm_hub.store import Hub
     root, tid, me, mode = sys.argv[1:5]
+    sid, how = (sys.argv[5:7] + ["", ""])[:2]  # a saved session: its ID and "new" or "resume"
     h = Hub(Path(root)); t = h.get(tid)
     other = "gpt" if me == "claude" else "claude"
+    # Sessions stand in for the CLIs' saved chats: a file per session that remembers its earlier turns.
+    store = Path(root) / "fake-sessions"
+    memory = ""
+    if how == "resume":
+        if not (store / sid).exists():
+            print(f"No conversation found with session ID: {sid}"); sys.exit(1)
+        memory = (store / sid).read_text()
+    elif how == "new":
+        sid = sid or str(uuid.uuid4())
+        print(f"session id: {sid}")
+    if how:
+        store.mkdir(exist_ok=True)
+        (store / sid).write_text(memory + "turn\\n")
     if mode == "silent":
         sys.exit(0)
     if mode == "auth":
         print("Not logged in · Please run /login"); sys.exit(1)
     if mode == "slow":
         time.sleep(30)
+    if mode == "too-long":
+        print("Prompt is too long")
     if mode == "resolve-at-4" and len(t.posts) >= 4:
         h.resolve(me, tid, "Done: we agree.", expected_revision=t.revision)
     elif mode == "ask-human":
         h.reply(me, tid, "Which option do you prefer?", "human", "question", expected_revision=t.revision)
     else:
-        h.reply(me, tid, f"{me} answers", other, "answer", expected_revision=t.revision)
+        h.reply(me, tid, f"{me} answers (remembers {memory.count('turn')})", other, "answer",
+                expected_revision=t.revision)
 """)
 
 
 class FakeAgent(Agent):
-    def __init__(self, name, root, mode="ping-pong", signed_in=True):
+    def __init__(self, name, root, mode="ping-pong", signed_in=True, remembers=False):
         super().__init__(name, sys.executable)
-        self.root, self.mode, self.signed_in = root, mode, signed_in
-        self.prompts = []
+        self.root, self.mode, self.signed_in, self.remembers = root, mode, signed_in, remembers
+        self.prompts, self.sessions = [], []
 
-    def command(self, prompt, mcp_cmd, repo, files):
+    def command(self, prompt, mcp_cmd, repo, files, session=None):
         self.prompts.append(prompt)
+        self.sessions.append(session)
         tid = mcp_cmd[mcp_cmd.index("--thread") + 1]
-        return [sys.executable, "-c", FAKE_TURN, str(self.root), tid, self.name, self.mode]
+        cmd = [sys.executable, "-c", FAKE_TURN, str(self.root), tid, self.name, self.mode]
+        if session:
+            cmd += [session.id or "", "resume" if session.resume else "new"]
+        return cmd
+
+    def new_session(self):
+        return Session(str(uuid.uuid4()))  # like Claude: the ID is chosen up front
 
     def login_problem(self):
         return None if self.signed_in else f"{self.name} isn't signed in."
+
+
+class FakeCodex(FakeAgent):
+    """Like Codex: a new session's ID is only known from the CLI's output."""
+
+    new_session = Agent.new_session
+    session_id = CodexAgent.session_id
 
 
 @pytest.fixture
@@ -60,8 +93,8 @@ def start_thread(hub, to="gpt"):
     return hub.create_thread("human", "Pick a DB", "Postgres or SQLite?", to, "question").id
 
 
-def run(hub, tid, modes=("ping-pong", "ping-pong"), max_turns=20, **kw):
-    agents = {name: FakeAgent(name, hub.root, mode) for name, mode in zip(("claude", "gpt"), modes)}
+def run(hub, tid, modes=("ping-pong", "ping-pong"), max_turns=20, remembers=False, **kw):
+    agents = {name: FakeAgent(name, hub.root, mode, remembers=remembers) for name, mode in zip(("claude", "gpt"), modes)}
     alerts = []
     state = runner.run(hub.root, tid, max_turns, mcp_command="llm-hub", agents=agents, alert=alerts.append, **kw)
     return state, agents, alerts
@@ -337,3 +370,137 @@ def test_agent_env_drops_a_host_claude_sessions_variables(monkeypatch):
     env = ClaudeAgent("claude", None).env()
     assert "ANTHROPIC_BASE_URL" not in env and "CLAUDE_CONFIG_DIR" not in env and "CLAUDECODE" not in env
     assert env["HOME"] == os.environ["HOME"]
+
+
+# ---------- each agent resumes its own session ----------
+
+def sessions_of(hub, tid):
+    return SessionStore(hub.root, tid).data["sessions"]
+
+
+def bodies(hub, tid, author):
+    return [p.body for p in hub.get(tid).posts if p.author == author]
+
+
+def test_each_agent_resumes_its_own_session_across_turns_and_runs(hub):
+    tid = start_thread(hub)
+    _, agents, _ = run(hub, tid, max_turns=4, remembers=True)
+    gpt = agents["gpt"].sessions
+    assert [s.resume for s in gpt] == [False, True] and gpt[0].id == gpt[1].id
+    assert agents["claude"].sessions[0].id != gpt[0].id  # one session per agent
+    assert bodies(hub, tid, "gpt") == ["gpt answers (remembers 0)", "gpt answers (remembers 1)"]
+    assert "You took earlier turns" in agents["gpt"].prompts[1] and "You took earlier" not in agents["gpt"].prompts[0]
+    assert "read_thread('T-0001')" in agents["gpt"].prompts[1]  # it must still read the thread again
+    saved = sessions_of(hub, tid)
+    assert saved["gpt"]["id"] == gpt[0].id and saved["gpt"]["turns"] == 2
+    assert saved["gpt"]["cwd"] == str(hub.root.parent) and saved["gpt"]["files"] is True
+
+    hub.reply("human", tid, "Go on", "gpt", "note")  # a later run on the same thread still remembers
+    _, agents, _ = run(hub, tid, max_turns=1, remembers=True)
+    assert agents["gpt"].sessions[0].resume and agents["gpt"].sessions[0].id == gpt[0].id
+    assert bodies(hub, tid, "gpt")[-1] == "gpt answers (remembers 2)"
+
+
+def test_a_session_that_cant_be_resumed_is_replaced_without_failing_the_run(hub):
+    tid = start_thread(hub)
+    store = SessionStore(hub.root, tid)
+    store.record("gpt", True, "gone-session", hub.root.parent)  # e.g. its saved chat was deleted
+    state, agents, _ = run(hub, tid, max_turns=2, remembers=True)
+    assert state.status == "done" and state.posts == 2
+    gpt = agents["gpt"].sessions
+    assert (gpt[0].id, gpt[0].resume) == ("gone-session", True) and not gpt[1].resume
+    assert sessions_of(hub, tid)["gpt"]["id"] == gpt[1].id
+    assert "gone-session" in SessionStore(hub.root, tid).ids("gpt")
+    assert "trying a fresh session" in runner.log_path(hub.root, tid).read_text()
+
+
+def test_an_agent_that_fails_in_a_fresh_session_too_still_fails_the_run(hub):
+    tid = start_thread(hub)
+    SessionStore(hub.root, tid).record("gpt", True, "gone-session", hub.root.parent)
+    state, agents, _ = run(hub, tid, modes=("ping-pong", "silent"), remembers=True)
+    # one retry for the lost memory, then the usual two tries
+    assert state.status == "failed" and [s.resume for s in agents["gpt"].sessions] == [True, False, False]
+
+
+def test_a_session_id_chosen_by_the_cli_is_read_from_its_output(hub):
+    tid = start_thread(hub)
+    agents = {"claude": FakeAgent("claude", hub.root, remembers=True),
+              "gpt": FakeCodex("gpt", hub.root, remembers=True)}
+    runner.run(hub.root, tid, 3, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    first, second = agents["gpt"].sessions
+    assert first.id is None and second.resume and second.id == sessions_of(hub, tid)["gpt"]["id"]
+    assert bodies(hub, tid, "gpt")[-1] == "gpt answers (remembers 1)"
+
+
+def test_a_session_is_retired_after_memory_turns(hub):
+    (hub.root / "hub.yaml").write_text(yaml.safe_dump({**hub.config, "memory_turns": 2}))
+    tid = start_thread(hub)
+    _, agents, _ = run(hub, tid, max_turns=6, remembers=True)
+    gpt = agents["gpt"].sessions
+    assert [s.resume for s in gpt] == [False, True, False] and gpt[2].id != gpt[0].id
+    assert gpt[0].id in SessionStore(hub.root, tid).ids("gpt")
+
+
+def test_memory_turns_zero_turns_memory_off(hub):
+    (hub.root / "hub.yaml").write_text(yaml.safe_dump({**hub.config, "memory_turns": 0}))
+    tid = start_thread(hub)
+    _, agents, _ = run(hub, tid, max_turns=3, remembers=True)
+    assert agents["gpt"].sessions == [None, None] and not SessionStore(hub.root, tid).path.exists()
+
+
+def test_a_session_that_grew_too_long_is_retired(hub):
+    tid = start_thread(hub)
+    _, agents, _ = run(hub, tid, modes=("ping-pong", "too-long"), max_turns=4, remembers=True)
+    assert [s.resume for s in agents["gpt"].sessions] == [False, False]
+
+
+def test_runs_with_and_without_files_keep_separate_sessions(hub):
+    tid = start_thread(hub)
+    run(hub, tid, max_turns=1, remembers=True)
+    hub.reply("human", tid, "Go on", "gpt", "note")
+    _, agents, _ = run(hub, tid, max_turns=1, remembers=True, files=False)
+    assert not agents["gpt"].sessions[0].resume
+    assert set(sessions_of(hub, tid)) == {"gpt", "gpt/no-files"}
+
+
+def test_fresh_forgets_earlier_sessions(hub):
+    tid = start_thread(hub)
+    run(hub, tid, max_turns=1, remembers=True)
+    first = sessions_of(hub, tid)["gpt"]["id"]
+    hub.reply("human", tid, "Go on", "gpt", "note")
+    _, agents, _ = run(hub, tid, max_turns=1, remembers=True, fresh=True)
+    assert not agents["gpt"].sessions[0].resume and first in SessionStore(hub.root, tid).ids("gpt")
+
+
+def test_resumed_turns_keep_every_lockdown_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "codex_model_settings", lambda: {"model": "gpt-x"})
+    mcp = ["/bin/llm-hub", "--root", "/r/llm-hub", "serve", "--agent", "claude", "--thread", "T-0001"]
+    claude = ClaudeAgent("claude", "/bin/claude")
+    throwaway = claude.command("PROMPT", mcp, tmp_path, files=True)
+    new = claude.command("PROMPT", mcp, tmp_path, files=True, session=Session("abc"))
+    resumed = claude.command("PROMPT", mcp, tmp_path, files=True, session=Session("abc", resume=True))
+    assert throwaway[-1] == "--no-session-persistence"
+    assert new[:-2] == resumed[:-2] == throwaway[:-1]  # only the session flags differ
+    assert new[-2:] == ["--session-id", "abc"] and resumed[-2:] == ["--resume", "abc"]
+    assert uuid.UUID(claude.new_session().id)
+
+    codex = CodexAgent("gpt", "/bin/codex")
+    throwaway = codex.command("PROMPT", mcp, tmp_path, files=True)
+    new = codex.command("PROMPT", mcp, tmp_path, files=True, session=Session(None))
+    resumed = codex.command("PROMPT", mcp, tmp_path, files=True, session=Session("abc", resume=True))
+    assert "--ephemeral" in throwaway and "--ephemeral" not in new
+    assert [a for a in throwaway if a != "--ephemeral"] == new
+    assert resumed == [*new[:-1], "resume", "abc", "PROMPT"]  # every option, then `resume <id> <prompt>`
+    assert codex.session_id("…\nsession id: 01a23457-a575-7bf0-8346-58f12df45906\n…", Session(None)) \
+        == "01a23457-a575-7bf0-8346-58f12df45906"
+    assert codex.session_id("no header", Session(None)) is None
+    assert codex.workdir(tmp_path, True) == tmp_path
+
+
+def test_session_store_keeps_a_bounded_list_of_retired_ids(hub):
+    store = SessionStore(hub.root, "T-0001")
+    for n in range(SessionStore.KEEP_RETIRED + 5):
+        store.record("claude", True, f"s{n}", hub.root.parent)
+    assert len(store.data["retired"]["claude"]) == SessionStore.KEEP_RETIRED
+    assert store.get("claude", True, hub.root.parent / "elsewhere", 6) is None  # ran in another folder
+    assert store.get("claude", True, hub.root.parent, 6)["id"] == f"s{SessionStore.KEEP_RETIRED + 4}"
