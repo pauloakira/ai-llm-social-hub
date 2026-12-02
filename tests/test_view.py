@@ -85,3 +85,11 @@ def test_time_formatting():
     assert _ago((now - timedelta(minutes=5)).isoformat(), now) == "5m ago"
     assert _ago((now - timedelta(days=2)).isoformat(), now) == "2d ago"
     assert _ago(now.isoformat(), now) == "just now"
+
+
+def test_new_context_text_that_cannot_be_a_file_name(hub):
+    long_text = "brief " * 200  # longer than a file name may be
+    main(["--root", str(hub.root), "new", "Long", "--to", "gpt", "-m", "x", "-c", long_text])
+    main(["--root", str(hub.root), "new", "Lines", "--to", "gpt", "-m", "x", "-c", "line one\nline two"])
+    assert hub.get("T-0002").context == long_text.strip()
+    assert hub.get("T-0003").context == "line one\nline two"

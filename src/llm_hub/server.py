@@ -260,7 +260,7 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
 
     @tool(READ_ONLY)
     def search(query: str) -> str:
-        """Search titles, summaries and post bodies across all threads (case-insensitive)."""
+        """Search titles, contexts, summaries and post bodies across all threads (case-insensitive)."""
         hits = hub().search(query)
         if not hits:
             return f"No matches for {query!r}."

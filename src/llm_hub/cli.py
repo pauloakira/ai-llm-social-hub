@@ -321,7 +321,13 @@ def _context(value: str | None) -> str | None:
         return None
     path = Path(value).expanduser()
     try:
-        return path.read_text() if path.is_file() else value
+        is_file = "\n" not in value and path.is_file()
+    except (OSError, ValueError):  # e.g. text too long to be a file name
+        is_file = False
+    if not is_file:
+        return value
+    try:
+        return path.read_text()
     except (OSError, UnicodeDecodeError) as exc:
         raise HubError(f"Can't read {path}: {exc}") from exc
 
