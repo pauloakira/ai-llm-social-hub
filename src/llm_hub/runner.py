@@ -190,6 +190,11 @@ class ClaudeAgent(Agent):
                 "--allowedTools", ",".join(f"mcp__llm-hub__{t}" for t in HUB_TOOLS),
                 "--permission-mode", "dontAsk", "--setting-sources", "", *memory]
 
+    def env(self) -> dict[str, str]:
+        # Claude Code 2.1 connects --mcp-config servers in the background in -p mode, so the model may answer before
+        # the hub tools exist and end the turn without posting. This makes it wait for them, as earlier versions did.
+        return {**agent_env(self.env_prefixes), "MCP_CONNECTION_NONBLOCKING": "0"}
+
     def new_session(self) -> Session:
         return Session(str(uuid.uuid4()))  # Claude lets us choose the ID up front
 

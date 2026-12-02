@@ -350,6 +350,7 @@ def test_agents_get_a_minimal_environment(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
     monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
     claude, codex = ClaudeAgent("claude", None).env(), CodexAgent("gpt", None).env()
+    assert claude["MCP_CONNECTION_NONBLOCKING"] == "0"  # Claude waits for the hub tools before answering
     assert "GITHUB_TOKEN" not in claude and "GITHUB_TOKEN" not in codex  # the user's other secrets stay out
     assert claude["ANTHROPIC_API_KEY"] == "sk-ant" and "OPENAI_API_KEY" not in claude  # each gets only its own
     assert codex["OPENAI_API_KEY"] == "sk-openai" and "ANTHROPIC_API_KEY" not in codex
