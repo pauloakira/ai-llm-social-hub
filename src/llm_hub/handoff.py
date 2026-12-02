@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -473,8 +474,8 @@ def locate(hub, thread, agent: str, origin: dict, exclude: set[str]) -> tuple[st
     return None  # e.g. Claude desktop's Chat tab, whose chats aren't saved on this Mac
 
 
-def summarize(agent, prompt: str) -> str:
-    """Ask `agent`'s own CLI, with no tools, for the brief."""
+def summarize(agent, prompt: str, stop=lambda: False) -> str:
+    """Ask `agent`'s own CLI, with no tools, for the brief. `stop()` turning true (the run was stopped) ends it."""
     from .runner import no_files_dir
 
     if not agent or not agent.exe:
@@ -483,22 +484,35 @@ def summarize(agent, prompt: str) -> str:
     with tempfile.TemporaryDirectory(prefix="llm-hub-brief-") as tmp:
         output = Path(tmp) / "brief.md"
         try:
-            done = subprocess.run(
-                agent.brief_command(workdir, output), input=prompt, capture_output=True, text=True, cwd=workdir,
-                timeout=BRIEF_TIMEOUT, env=agent.env(), start_new_session=True)
+            proc = subprocess.Popen(agent.brief_command(workdir, output), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, cwd=workdir, env=agent.env(),
+                                    start_new_session=True)
         except OSError as exc:
             raise BriefError(f"couldn't start {agent.name}: {exc}") from exc
-        except subprocess.TimeoutExpired as exc:
-            raise BriefError(f"{agent.name} took longer than {BRIEF_TIMEOUT // 60} minutes") from exc
-        text = output.read_text() if output.exists() else done.stdout
-    if done.returncode != 0 or not text.strip():
-        last = (done.stderr or done.stdout or "").strip().splitlines()[-1:] or ["no output"]
+        deadline = time.monotonic() + BRIEF_TIMEOUT
+        pending = prompt
+        while True:
+            try:
+                stdout, stderr = proc.communicate(pending, timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                pending = None  # sent already
+                if stop() or time.monotonic() > deadline:
+                    from .runner import kill_group
+
+                    kill_group(proc.pid, grace=1.0)
+                    proc.communicate()
+                    raise BriefError("the run was stopped" if stop() else
+                                     f"{agent.name} took longer than {BRIEF_TIMEOUT // 60} minutes")
+        text = output.read_text() if output.exists() else stdout
+    if proc.returncode != 0 or not text.strip():
+        last = (stderr or stdout or "").strip().splitlines()[-1:] or ["no output"]
         raise BriefError(f"{agent.name} couldn't write the brief: {last[0][:200]}")
     return text.strip()
 
 
 def build_one(hub, thread, agent_name: str, origin: dict, agents: dict, exclude: set[str], *,
-              force: bool = False) -> dict:
+              force: bool = False, stop=lambda: False) -> dict:
     """Summarize the chat `agent_name` wrote from, unless the stored brief is already of its latest version or the
     human removed it (until `force`). Returns the metadata, with "status": built | current | removed | missing."""
     brief_path, transcript_path, meta_path = paths(hub.root, thread.id, agent_name)
@@ -520,7 +534,7 @@ def build_one(hub, thread, agent_name: str, origin: dict, agents: dict, exclude:
     files = "\n".join(f"- {f}" for f in transcript.files[-60:]) or "- none"
     prompt = BRIEF_PROMPT.format(assistant=KIND_NAME.get(kind, kind), thread=thread.id, title=thread.title,
                                  files=files, excerpt=excerpt)
-    brief = redact(summarize(agents.get(KIND_AGENT.get(kind, agent_name)), prompt))
+    brief = redact(summarize(agents.get(KIND_AGENT.get(kind, agent_name)), prompt, stop))
     source = f"{KIND_NAME.get(kind, kind)} chat {session_id}"
     meta = {"agent": agent_name, "kind": kind, "session_id": session_id, "transcript": str(path), "mtime": mtime,
             "built": datetime.now().astimezone().isoformat(timespec="seconds"), "origin_at": origin.get("at"),
@@ -534,7 +548,8 @@ def build_one(hub, thread, agent_name: str, origin: dict, agents: dict, exclude:
     return {**meta, "status": "built"}
 
 
-def build(hub, thread_id: str, agents: dict, *, force: bool = False, log=lambda line: None) -> list[dict]:
+def build(hub, thread_id: str, agents: dict, *, force: bool = False, log=lambda line: None,
+          stop=lambda: False) -> list[dict]:
     """Make sure each agent that wrote to the thread from a chat has a current brief of it. Never raises: what
     went wrong is logged and returned with "status": "failed"."""
     if not enabled(hub):
@@ -548,10 +563,10 @@ def build(hub, thread_id: str, agents: dict, *, force: bool = False, log=lambda 
         return []
     results = []
     for agent_name, origin in sorted(origins.items()):
-        if not isinstance(origin, dict):
+        if not isinstance(origin, dict) or stop():
             continue
         try:
-            result = build_one(hub, thread, agent_name, origin, agents, exclude, force=force)
+            result = build_one(hub, thread, agent_name, origin, agents, exclude, force=force, stop=stop)
         except Exception as exc:  # noqa: BLE001
             result = {**read_meta(hub.root, thread.id, agent_name), "agent": agent_name, "status": "failed",
                       "error": str(exc)[:300]}

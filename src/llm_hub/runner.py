@@ -657,7 +657,7 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
         with log.open("a") as out:
             out.write(f"\n=== run started {time.strftime('%Y-%m-%d %H:%M:%S')} · up to {max_turns} agent posts ===\n")
             note = lambda line: (out.write(line + "\n"), out.flush())  # noqa: E731
-            handoff.build(hub, tid, agents, log=note)  # briefs of the chats that started the thread
+            handoff.build(hub, tid, agents, log=note, stop=lambda: stopping[0])  # briefs of the starting chats
             for _ in range(max_turns * 2 + 4):  # a safety net; the budget and the checks below end the run first
                 if stopping[0]:
                     return finish("stopped", "Stopped. The thread is as the agents left it.")
@@ -686,7 +686,7 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     saved = sessions.get(awaiting, files, session_dir, session_turns)
                     session = Session(saved["id"], resume=True) if saved else agent.new_session()
                 if handoff.stale(hub, tid):  # the human went on in that chat: summarize it again
-                    handoff.build(hub, tid, agents, log=note)
+                    handoff.build(hub, tid, agents, log=note, stop=lambda: stopping[0])
                 prompt = PROMPT.format(agent=awaiting, thread=tid, left=max(1, max_turns - state.posts),
                                        files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent),
                                        memory=RESUMED if session and session.resume else "",

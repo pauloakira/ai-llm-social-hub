@@ -400,3 +400,22 @@ def test_the_context_command_shows_refreshes_and_clears(briefing, capsys, monkey
     assert "Removed the briefs from Claude's chats" in capsys.readouterr().out
     cli.main(["--root", str(hub.root), "context", tid])
     assert "no briefs yet" in capsys.readouterr().out
+
+
+def test_a_stopped_run_ends_a_brief_at_once(briefing, tmp_path):
+    hub, tid, _, _ = briefing
+
+    class Slow(BriefingAgent):
+        def brief_command(self, workdir, output):
+            return [sys.executable, "-c", "import sys, time; sys.stdin.read(); time.sleep(60)"]
+
+    stopped = []
+    agents = {"claude": Slow("claude", hub.root, tmp_path / "p.txt")}
+    import threading
+    import time as clock
+
+    threading.Timer(1.0, lambda: stopped.append(True)).start()
+    started = clock.monotonic()
+    [result] = handoff.build(hub, tid, agents, stop=lambda: bool(stopped))
+    assert clock.monotonic() - started < 10
+    assert result["status"] == "failed" and "stopped" in result["error"]
