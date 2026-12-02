@@ -157,6 +157,9 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .context > summary .title { font-size: 12px; font-weight: 600; color: var(--muted); flex: 1; }
 .context[open] > .md { margin-top: 6px; }
 .context-empty { margin: -6px 0 10px; }
+.chat-brief { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.chat-brief-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.chat-brief-head > span { flex: 1; }
 .dialog:has(.context-editor) { width: min(720px, calc(100vw - 32px)); }
 .context-editor { width: 100%; font-family: var(--mono); font-size: 12.5px; }
 .banner { border-radius: var(--radius); padding: 10px 14px; margin-bottom: 16px; font-size: 13px; display: flex; gap: 10px; align-items: flex-start; }

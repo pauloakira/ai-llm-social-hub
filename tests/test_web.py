@@ -307,3 +307,44 @@ def test_read_and_edit_the_context(client, hub):
 def test_new_thread_without_context(client):
     tid = client.post("/api/threads", json={"title": "Plain", "body": "b", "to": "gpt"}).json()["id"]
     assert client.get(f"/api/threads/{tid}").json()["context"] == ""
+
+
+# ---------- briefs from your chats ----------
+
+def test_chat_context_shows_refreshes_and_removes_briefs(hub, tmp_path, monkeypatch):
+    from llm_hub import handoff
+
+    tid = hub.create_thread("human", "Retry policy", "Which backoff?", "gpt", "question").id
+    hub.record_origin(tid, "claude", "claude-code", "11111111-2222-4333-8444-555555555555", "/repo")
+    built = []
+
+    def fake_build(current, thread_id, agents, force=False, log=None):
+        brief, _, meta = handoff.paths(current.root, thread_id, "claude")
+        handoff.atomic_write(brief, "## Goal\n- Pick a backoff.")
+        handoff.atomic_write(meta, json.dumps({"agent": "claude", "kind": "claude-code", "session_id": "s1",
+                                               "transcript": "/chats/s1.jsonl", "messages": 4}))
+        built.append((thread_id, force, agents))
+        return [{"agent": "claude", "status": "built"}]
+
+    monkeypatch.setattr(handoff, "build", fake_build)
+    client = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN, agents=lambda: {"claude": "cli"}))
+    assert client.get(f"/api/threads/{tid}/chat-context").json() == {"enabled": True, "briefs": [], "origins": ["claude"]}
+    data = client.post(f"/api/threads/{tid}/chat-context/refresh", json={}).json()
+    assert built == [(tid, True, {"claude": "cli"})] and data["errors"] == []
+    [brief] = data["briefs"]
+    assert brief["source"] == "Claude Code" and brief["transcript"] == "/chats/s1.jsonl" and "Pick a backoff" in brief["brief"]
+    data = client.post(f"/api/threads/{tid}/chat-context/claude/remove", json={}).json()
+    assert data["removed"] == ["claude"] and data["briefs"] == []
+    assert client.post(f"/api/threads/{tid}/chat-context/claude/remove", json={},
+                       headers={"origin": "https://evil.example"}).status_code == 403
+
+
+def test_chat_context_refresh_is_refused_when_reading_chats_is_off(hub):
+    import yaml
+
+    (hub.root / "hub.yaml").write_text(yaml.safe_dump({**hub.config, "chat_context": False}))
+    tid = hub.create_thread("human", "T", "Body", "gpt", "question").id
+    client = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN, agents=lambda: {}))
+    assert client.get(f"/api/threads/{tid}/chat-context").json()["enabled"] is False
+    resp = client.post(f"/api/threads/{tid}/chat-context/refresh", json={})
+    assert resp.status_code == 400 and "chat_context: false" in resp.json()["error"]

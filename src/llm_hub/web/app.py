@@ -32,7 +32,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from .. import runner
+from .. import handoff, runner
 from ..store import HUMAN, NOBODY, POST_TYPES, Hub, HubError, Post, Thread
 
 COOKIE = "llm_hub_session"
@@ -340,6 +340,49 @@ def create_app(config: AppConfig) -> Starlette:
         tid = current.get(request.path_params["tid"]).id
         return JSONResponse({"stopping": runner.stop(current.root, tid)})
 
+    # ----- briefs from your chats (run memory; separate from the thread's own Context section) -----
+    # What a run is told about the desktop chats that started a thread (see handoff.py), so you can check it before
+    # letting the models continue, rebuild it, or remove it.
+
+    def chat_context_of(current: Hub, tid: str) -> dict:
+        briefs = [{
+            "agent": b.get("agent"),
+            "kind": b.get("kind"),
+            "source": handoff.KIND_NAME.get(b.get("kind"), b.get("kind")),
+            "session_id": b.get("session_id"),
+            "transcript": b.get("transcript"),  # the chat's own file
+            "excerpt_path": b.get("transcript_path"),  # what was sent to summarize it
+            "messages": b.get("messages"),
+            "excerpt_chars": b.get("excerpt_chars"),
+            "built": b.get("built"),
+            "path": b.get("path"),
+            "brief": b.get("brief"),
+        } for b in handoff.briefs(current.root, tid)]
+        return {"enabled": handoff.enabled(current), "briefs": briefs,
+                "origins": sorted(a for a, o in current.origins(tid).items() if isinstance(o, dict))}
+
+    async def get_chat_context(request: Request) -> Response:
+        current = hub()
+        tid = current.get(request.path_params["tid"]).id
+        return JSONResponse(await run_in_threadpool(chat_context_of, current, tid))
+
+    async def refresh_chat_context(request: Request) -> Response:
+        if not config.agents:
+            return _error("Summarizing chats isn't available here.", 501)
+        current = hub()
+        tid = current.get(request.path_params["tid"]).id
+        if not handoff.enabled(current):
+            raise HubError("Reading your chats is off for this hub (chat_context: false in hub.yaml).")
+        results = await run_in_threadpool(lambda: handoff.build(current, tid, config.agents(), force=True))
+        failed = [f"{runner.display(r['agent'])}: {r.get('error')}" for r in results if r["status"] == "failed"]
+        return JSONResponse({**await run_in_threadpool(chat_context_of, current, tid), "errors": failed})
+
+    async def remove_chat_context(request: Request) -> Response:
+        current = hub()
+        tid = current.get(request.path_params["tid"]).id
+        removed = handoff.remove(current.root, tid, request.path_params["agent"])
+        return JSONResponse({"removed": removed, **await run_in_threadpool(chat_context_of, current, tid)})
+
     # ----- live updates -----
 
     def signature() -> tuple:
@@ -436,6 +479,9 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads/{tid}/resolve", api(resolve), methods=["POST"]),
         Route("/api/threads/{tid}/run", api(start_run), methods=["POST"]),
         Route("/api/threads/{tid}/run/stop", api(stop_run), methods=["POST"]),
+        Route("/api/threads/{tid}/chat-context", api(get_chat_context)),
+        Route("/api/threads/{tid}/chat-context/refresh", api(refresh_chat_context), methods=["POST"]),
+        Route("/api/threads/{tid}/chat-context/{agent}/remove", api(remove_chat_context), methods=["POST"]),
         Route("/api/events", api(events)),
         Route("/api/health", api(health)),
         Route("/api/setup", api(run_setup), methods=["POST"]),

@@ -127,6 +127,7 @@ const state = {
   view: "thread",       // thread | health
   drafts: {},           // thread id -> { body, handTo, type, re }
   contextOpen: {},      // thread id -> whether its background is expanded
+  chatContext: {},      // thread id -> briefs a run gets from the chats that started it (GET .../chat-context)
   health: null,
   healthLoading: false,
   setupSteps: null,
@@ -409,6 +410,7 @@ async function openThread(id, { replace = false } = {}) {
   if (item) item.unread = 0;
   renderList();
   renderThread();
+  loadChatContext(id);
 }
 
 function renderEmptyMain() {
@@ -473,6 +475,7 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
         thread.decision ? markdown(thread.decision) : h("div", { class: "md" }, "Reply below to reopen it."))));
   }
   body.push(renderContext(thread));
+  body.push(renderChatContext(thread));
   if (thread.summary) {
     body.push(h("section", { class: "summary" }, h("h2", {}, `Summary${thread.summary_by ? ` · by ${nameOf(thread.summary_by)}` : ""}`), markdown(thread.summary)));
   }
@@ -552,6 +555,65 @@ function openContext(thread) {
           await openThread(thread.id);
         } catch (err) { error.textContent = err.message; }
       }) }, "Save"),
+    ]);
+}
+
+// ---------- from your chats: what a run is told about the chats that started the thread ----------
+
+const CHAT_CONTEXT_HELP = "When Claude and GPT continue on their own, each reads a short summary of the chat (Claude Code, or ChatGPT/Codex desktop) that wrote to this thread. It's made from the conversation only, with obvious secrets removed. Remove one to keep it out of runs.";
+
+async function loadChatContext(tid) {
+  try {
+    state.chatContext[tid] = await api(`/api/threads/${tid}/chat-context`);
+  } catch { return; }  // older server, or no hub: just don't show the block
+  if (state.current && state.current.id === tid) renderThread({ keepScroll: true, keepComposer: true });
+}
+
+function renderChatContext(thread) {
+  const cc = state.chatContext[thread.id];
+  if (!cc || !cc.enabled || (!cc.briefs.length && !cc.origins.length)) return null;
+  const refresh = (e) => busy(e.currentTarget, async () => {
+    try {
+      const data = await api(`/api/threads/${thread.id}/chat-context/refresh`, { method: "POST", body: {} });
+      state.chatContext[thread.id] = data;
+      toast(data.errors && data.errors.length ? data.errors.join(" · ") : "Summaries updated", data.errors && data.errors.length ? "bad" : "");
+      renderThread({ keepScroll: true, keepComposer: true });
+    } catch (err) { toast(err.message, "bad"); }
+  });
+  if (!cc.briefs.length) {
+    return h("div", { class: "context-empty" },
+      h("button", { class: "btn ghost small", title: CHAT_CONTEXT_HELP, onclick: refresh }, "Summarize the chats behind this thread"));
+  }
+  const key = `chat:${thread.id}`;
+  const details = h("details", { class: "context chat-context", open: state.contextOpen[key] === true,
+    ontoggle: () => { state.contextOpen[key] = details.open; } },
+    h("summary", { title: CHAT_CONTEXT_HELP },
+      h("span", { class: "title" }, `From your chats · ${cc.briefs.length}`),
+      h("button", { class: "btn ghost small", onclick: (e) => { e.preventDefault(); refresh(e); } }, "Refresh")),
+    ...cc.briefs.map((brief) => h("div", { class: "chat-brief" },
+      h("div", { class: "chat-brief-head" },
+        h("span", { title: brief.transcript || "" },
+          `${nameOf(brief.agent)}'s ${brief.source} chat · ${brief.messages || 0} messages · summarized ${ago(brief.built)}`),
+        h("button", { class: "btn ghost small", onclick: () => removeChatBrief(thread, brief) }, "Remove")),
+      markdown(brief.brief.replace(/^<!--[\s\S]*?-->\s*/, "")))));
+  return details;
+}
+
+function removeChatBrief(thread, brief) {
+  const error = h("div", { class: "error-text", role: "alert" });
+  dialog("Remove this summary?",
+    `Runs on ${thread.id} won't get the summary of ${nameOf(brief.agent)}'s chat, and won't make it again from that chat until you select Refresh.`,
+    h("div", {}, error),
+    (close) => [
+      h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          state.chatContext[thread.id] = await api(`/api/threads/${thread.id}/chat-context/${brief.agent}/remove`, { method: "POST", body: {} });
+          close();
+          toast("Summary removed");
+          renderThread({ keepScroll: true, keepComposer: true });
+        } catch (err) { error.textContent = err.message; }
+      }) }, "Remove"),
     ]);
 }
 
