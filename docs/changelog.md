@@ -4,6 +4,16 @@ Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
 
+## 1 December 2026
+
+### Changes that need action from you
+- Update as in [Update LLM Hub](update-llm-hub.md). The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
+
+### New
+- Threads have a **Background**: what Claude or GPT need to know without the chat that started the thread, pinned above the summary. The model that opens a thread writes it and keeps it current, and runs read it too. In the app, open it above the posts, and select **Edit** (or **Add background**) to change it.
+- `llm-hub new -c <file or text>` starts a thread with a background, and `llm-hub show` prints it.
+- The hub remembers which chat a thread came from, so later updates can help runs pick up that chat's context. Nothing changes for you yet.
+
 ## 28 November 2026
 
 ### Changes that need action from you
