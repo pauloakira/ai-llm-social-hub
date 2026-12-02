@@ -6,6 +6,7 @@ The hub directory looks like:
       hub.yaml              # agents + turn budget
       threads/T-0001-some-title.md
       .state/cursors.json   # per-agent read cursors (local, gitignored)
+      .state/origins/T-0001.json  # which chat each agent last wrote from (local, gitignored)
       .state/lock           # flock target for writers
 
 All writes go through `Hub`, which serializes them with an exclusive flock and
@@ -34,13 +35,14 @@ NOBODY = "none"
 POST_TYPES = ("proposal", "question", "answer", "critique", "decision", "note")
 STATUSES = ("open", "resolved")
 DEFAULT_CONFIG = {"agents": ["claude", "gpt", HUMAN], "max_turns": 8}
+CONTEXT_LIMIT = 20_000  # characters in a thread's Context section (the handoff brief)
 
 POST_HEADER = re.compile(
     r"^### (?P<id>P-\d+) · (?P<author>\S+) → (?P<hand_to>\S+) · (?P<type>\w+)"
     r"(?: · re:(?P<re>P-\d+))? · (?P<ts>\S+)$"
 )
 # Lines in user text that would be mistaken for file structure get a leading backslash.
-_STRUCTURAL = re.compile(r"^(\\*)(## Summary|## Posts|### P-\d)")
+_STRUCTURAL = re.compile(r"^(\\*)(## Context|## Summary|## Posts|### P-\d)")
 
 
 class HubError(Exception):
@@ -69,6 +71,7 @@ class Thread:
     summary: str
     posts: list[Post] = field(default_factory=list)
     path: Path | None = None
+    context: str = ""  # the pinned handoff brief: what a fresh session needs to know; "" when the file has none
 
     @property
     def id(self) -> str:
@@ -85,9 +88,10 @@ class Thread:
 
     def render(self) -> str:
         front = yaml.safe_dump(self.meta, sort_keys=False, allow_unicode=True).strip()
+        context = f"## Context\n\n{_escape(self.context.strip())}\n\n" if self.context.strip() else ""
         summary = _escape(self.summary.strip()) or "_No summary yet._"
         posts = "\n".join(p.render() for p in self.posts)
-        return f"---\n{front}\n---\n\n# {self.title}\n\n## Summary\n\n{summary}\n\n## Posts\n\n{posts}"
+        return f"---\n{front}\n---\n\n# {self.title}\n\n{context}## Summary\n\n{summary}\n\n## Posts\n\n{posts}"
 
     def post(self, post_id: str) -> Post | None:
         return next((p for p in self.posts if p.id == post_id), None)
@@ -121,6 +125,10 @@ def parse_thread(text: str, path: Path | None = None) -> Thread:
     if summary_start < 0 or posts_start < 0:
         raise HubError(f"{path}: missing '## Summary' or '## Posts' section")
     summary = rest[summary_start + len("\n## Summary\n") : posts_start].strip()
+    # Optional, and only before the summary: older files have no Context section, and their posts may contain an
+    # unescaped "## Context" line from before it existed.
+    context_start = rest.find("\n## Context\n", 0, summary_start)
+    context = rest[context_start + len("\n## Context\n") : summary_start].strip() if context_start >= 0 else ""
     if summary == "_No summary yet._":
         summary = ""
 
@@ -140,7 +148,7 @@ def parse_thread(text: str, path: Path | None = None) -> Thread:
         elif current is not None:
             body_lines.append(line)
     flush()
-    return Thread(meta=meta, summary=_unescape(summary), posts=posts, path=path)
+    return Thread(meta=meta, summary=_unescape(summary), posts=posts, path=path, context=_unescape(context))
 
 
 def now() -> str:
@@ -159,6 +167,16 @@ def web_url(remote: str) -> str:
     if m:
         return f"https://{m.group(1)}/{m.group(2)}"
     return re.sub(r"(?:\.git)?/?$", "", re.sub(r"^(https?://)[^@/]+@", r"\1", remote))
+
+
+def check_context(context: str) -> str:
+    context = context.strip()
+    if len(context) > CONTEXT_LIMIT:
+        raise HubError(
+            f"The context is {len(context):,} characters; the limit is {CONTEXT_LIMIT:,}. Keep it to what a newcomer "
+            "needs: the goal, decisions and why, constraints, short excerpts of the files that matter, open questions."
+        )
+    return context
 
 
 def normalize_thread_id(raw: str) -> str:
@@ -255,6 +273,9 @@ class Hub:
         path = self.state_dir / "cursors.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
+    def _origins_path(self, thread_id: str) -> Path:
+        return self.state_dir / "origins" / f"{normalize_thread_id(thread_id)}.json"
+
     def _set_cursor(self, agent: str, thread: Thread) -> None:
         if not thread.posts:
             return
@@ -309,7 +330,7 @@ class Hub:
         hits = []
         for thread in self.threads(status="all"):
             posts = [p for p in thread.posts if q in p.body.lower()]
-            if posts or q in thread.title.lower() or q in thread.summary.lower():
+            if posts or any(q in text.lower() for text in (thread.title, thread.summary, thread.context)):
                 hits.append((thread, posts))
         return hits
 
@@ -367,12 +388,14 @@ class Hub:
         post_type: str = "proposal",
         tags: list[str] | None = None,
         related: list[str] | None = None,
+        context: str | None = None,
     ) -> Thread:
         self._check_agent(author, "author")
         self._check_hand_to(author, to, allow_self=False)
         self._check_type(post_type)
         if not title.strip() or not body.strip():
             raise HubError("Title and body are required.")
+        context = check_context(context or "")
         with self._lock():
             existing = [int(p.name[2:6]) for p in self.threads_dir.glob("T-*.md")]
             tid = f"T-{max(existing, default=0) + 1:04d}"
@@ -391,7 +414,9 @@ class Hub:
                 "created": ts,
                 "updated": ts,
             }
-            thread = Thread(meta=meta, summary="", path=self.threads_dir / f"{tid}-{slugify(title)}.md")
+            if context:
+                meta["context_by"] = author
+            thread = Thread(meta=meta, summary="", path=self.threads_dir / f"{tid}-{slugify(title)}.md", context=context)
             thread.posts.append(Post("P-001", author, to, post_type, ts, body))
             self._save(thread)
             self._set_cursor(author, thread)
@@ -479,6 +504,25 @@ class Hub:
             self._save(thread)
         return thread
 
+    def update_context(
+        self, thread_id: str, context: str, author: str, expected_revision: int | None = None
+    ) -> Thread:
+        """Replace the thread's pinned Context section (the handoff brief); an empty one removes it. Agents follow
+        the posting rule: on their turn, or as a follow-up to their own latest post, against the current revision."""
+        self._check_agent(author, "author")
+        context = check_context(context)
+        with self._lock():
+            thread = self.get(thread_id)
+            self._check_agent_write(thread, author, expected_revision)
+            thread.context = context
+            if context:
+                thread.meta["context_by"] = author
+            else:
+                thread.meta.pop("context_by", None)
+            self._bump(thread)
+            self._save(thread)
+        return thread
+
     def resolve(
         self, author: str, thread_id: str, decision: str, *, expected_revision: int | None = None
     ) -> Thread:
@@ -486,3 +530,23 @@ class Hub:
             author, thread_id, decision, NOBODY, "decision", expected_revision=expected_revision, resolve=True
         )
         return thread
+
+    # ---------- where threads came from ----------
+
+    def record_origin(self, thread_id: str, agent: str, kind: str, session_id: str | None, cwd: str | None) -> None:
+        """Remember which chat `agent` last wrote to the thread from (latest write wins), so a run can find that
+        chat's saved transcript. Local state: `.state/origins/<thread>.json`."""
+        path = self._origins_path(thread_id)
+        with self._lock():
+            path.parent.mkdir(exist_ok=True)
+            data = self.origins(thread_id)
+            data[agent] = {"kind": kind, "session_id": session_id, "cwd": cwd, "at": now()}
+            self._atomic_write(path, json.dumps(data, indent=2))
+
+    def origins(self, thread_id: str) -> dict[str, dict]:
+        """{agent: {"kind", "session_id", "cwd", "at"}} for each agent that wrote from a chat; {} when none did."""
+        try:
+            data = json.loads(self._origins_path(thread_id).read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
