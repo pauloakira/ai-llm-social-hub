@@ -51,6 +51,28 @@ def test_show_last_and_raw(hub, capsys):
     assert out.startswith("# T-0001 · Cache design") and "**LRU**" in out
 
 
+def test_new_with_context_and_show_prints_it(hub, capsys, tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("**Goal:** pick a queue\n\n- Decided: no Kafka")
+    main(["--root", str(hub.root), "new", "Queue", "--to", "gpt", "-m", "SQS?", "--context", str(brief)])
+    main(["--root", str(hub.root), "new", "Other", "--to", "gpt", "-m", "x", "-c", "inline brief"])
+    capsys.readouterr()
+    assert hub.get("T-0002").context == brief.read_text() and hub.get("T-0002").meta["context_by"] == "human"
+    assert hub.get("T-0003").context == "inline brief"
+
+    main(["--root", str(hub.root), "show", "T-0002"])
+    out = capsys.readouterr().out
+    assert "Context · by human" in out and "Goal: pick a queue" in out
+    assert out.index("Context") < out.index("Summary")
+
+    main(["--root", str(hub.root), "show", "T-0002", "--raw"])
+    out = capsys.readouterr().out
+    assert "## Context (by human)\n\n**Goal:** pick a queue" in out and out.index("## Context") < out.index("## Summary")
+
+    main(["--root", str(hub.root), "show", "T-0001"])
+    assert "Context" not in capsys.readouterr().out
+
+
 def test_ls_raw(hub, capsys):
     main(["--root", str(hub.root), "ls", "--raw"])
     assert "◀ your turn" in capsys.readouterr().out
