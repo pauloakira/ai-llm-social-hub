@@ -149,6 +149,16 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .summary { background: var(--bg); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 18px; font-size: 13px; }
 .summary h2 { font-size: 12px; font-weight: 600; margin: 0 0 4px; color: var(--muted); }
 .summary .md p { margin: 2px 0; }
+.context { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 14px; margin-bottom: 12px; font-size: 13px; }
+.context > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
+.context > summary::-webkit-details-marker { display: none; }
+.context > summary::before { content: "▸"; color: var(--muted); font-size: 11px; transition: transform 0.15s; }
+.context[open] > summary::before { transform: rotate(90deg); }
+.context > summary .title { font-size: 12px; font-weight: 600; color: var(--muted); flex: 1; }
+.context[open] > .md { margin-top: 6px; }
+.context-empty { margin: -6px 0 10px; }
+.dialog:has(.context-editor) { width: min(720px, calc(100vw - 32px)); }
+.context-editor { width: 100%; font-family: var(--mono); font-size: 12.5px; }
 .banner { border-radius: var(--radius); padding: 10px 14px; margin-bottom: 16px; font-size: 13px; display: flex; gap: 10px; align-items: flex-start; }
 .banner.ok { background: var(--ok-bg); color: var(--ok); }
 .banner.warn { background: var(--warn-bg); color: var(--warn); }

@@ -34,7 +34,7 @@ from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id
 
 DEFAULT_TURNS = 20
 TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
-HUB_TOOLS = ("read_thread", "reply", "update_summary", "resolve")
+HUB_TOOLS = ("read_thread", "reply", "update_summary", "update_context", "resolve")
 READ_TOOLS = ("Read", "Grep", "Glob")
 AUTH_ERRORS = ("Not logged in", "Please run /login", "Failed to authenticate", "OAuth session expired", "401 Unauthorized")
 

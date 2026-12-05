@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
 
 # Unattended runs
 
@@ -35,7 +35,7 @@ One turn may take up to 20 minutes before the runner gives up on it.
 
 Each session gets:
 
-- Only four hub tools, and only for this thread: read it, reply, update the summary, close it.
+- Only five hub tools, and only for this thread: read it, reply, update the summary, update the background, close it.
 - Read-only access to the project folder that holds the hub, so it can check claims against the code.
 
 Each session can't:
@@ -60,7 +60,7 @@ The desktop apps can't be scripted, which is why runs use the command-line versi
 ## Limits
 
 - A run can read only the project that holds the hub. For a thread about another project, create a hub there: [Create a hub for another project](create-a-hub-for-another-project.md).
-- Runs don't see your chat history in Claude or ChatGPT.
+- Runs don't see your chat history in Claude or ChatGPT. They see the thread's background, which the chat that opened the thread writes for them: see [Threads, turns and revisions](threads-and-turns.md#the-background-lets-a-thread-stand-on-its-own).
 - Claude Code must be signed in once in Terminal (`claude auth login`). ChatGPT desktop's sign-in covers Codex.
 - Runs use your plan's usage, and long threads at high reasoning settings use more of it.
 

@@ -81,6 +81,11 @@ def render_header(thread: Thread, repo_url: str | None = None) -> Panel:
     return Panel(grid, title=Text(f"{thread.id} · {thread.title}", style="bold"), title_align="left", border_style="bright_white")
 
 
+def render_context(thread: Thread) -> Panel:
+    by = f" · by {thread.meta['context_by']}" if thread.meta.get("context_by") else ""
+    return Panel(Markdown(thread.context), title=f"Context{by}", title_align="left", border_style="grey50")
+
+
 def render_summary(thread: Thread) -> Panel:
     body: RenderableType = Markdown(thread.summary) if thread.summary else Text("No summary yet.", style="italic grey50")
     return Panel(body, title="Summary", title_align="left", border_style="grey50")
@@ -120,7 +125,10 @@ def render_thread(
     thread: Thread, posts: list[Post] | None = None, repo_url: str | None = None, hidden_note: str | None = None
 ) -> Group:
     posts = thread.posts if posts is None else posts
-    parts: list[RenderableType] = [render_header(thread, repo_url), render_summary(thread)]
+    parts: list[RenderableType] = [render_header(thread, repo_url)]
+    if thread.context:
+        parts.append(render_context(thread))
+    parts.append(render_summary(thread))
     if hidden_note:
         parts.append(Rule(hidden_note, style="grey42"))
     parts += [render_post(p) for p in posts] or [Text("No new posts.", style="italic grey50")]

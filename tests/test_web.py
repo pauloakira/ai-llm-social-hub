@@ -275,3 +275,35 @@ def test_run_progress_is_a_live_update(hub):
     progress.join()
     change = [line for line in text.splitlines() if line.startswith("data:")][-1]
     assert json.loads(change[5:])["threads"] == [tid]
+
+
+def test_read_and_edit_the_context(client, hub):
+    tid = client.post("/api/threads", json={"title": "Cache", "body": "LRU?", "to": "gpt",
+                                            "context": "**Goal:** pick a cache"}).json()["id"]
+    thread = client.get(f"/api/threads/{tid}").json()
+    assert thread["context"] == "**Goal:** pick a cache" and thread["context_by"] == "human"
+
+    resp = client.post(f"/api/threads/{tid}/context", json={"context": "**Goal:** LFU", "expected_revision": 1})
+    assert resp.status_code == 200 and resp.json()["revision"] == 2
+    assert hub.get(tid).context == "**Goal:** LFU"
+
+    # Edits made against an old copy are refused, like replies.
+    resp = client.post(f"/api/threads/{tid}/context", json={"context": "stale", "expected_revision": 1})
+    assert resp.status_code == 409 and resp.json()["code"] == "changed"
+
+    resp = client.post(f"/api/threads/{tid}/context", json={"context": "x" * 20_001, "expected_revision": 2})
+    assert resp.status_code == 400 and "limit" in resp.json()["error"]
+
+    # The human can edit it even when the thread is closed, and an empty one removes it.
+    client.post(f"/api/threads/{tid}/resolve", json={})
+    revision = hub.get(tid).revision
+    resp = client.post(f"/api/threads/{tid}/context", json={"context": "", "expected_revision": revision})
+    assert resp.status_code == 200
+    thread = client.get(f"/api/threads/{tid}").json()
+    assert thread["context"] == "" and thread["context_by"] is None
+    assert "## Context" not in hub.get(tid).path.read_text()
+
+
+def test_new_thread_without_context(client):
+    tid = client.post("/api/threads", json={"title": "Plain", "body": "b", "to": "gpt"}).json()["id"]
+    assert client.get(f"/api/threads/{tid}").json()["context"] == ""

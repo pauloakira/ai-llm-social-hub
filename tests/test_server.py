@@ -107,7 +107,7 @@ def test_thread_scoped_server_exposes_only_turn_tools(root):
     async def run():
         async with Client(server) as gpt:
             names = {t.name for t in (await gpt.list_tools()).tools}
-            assert names == {"read_thread", "reply", "update_summary", "resolve"}
+            assert names == {"read_thread", "reply", "update_summary", "update_context", "resolve"}
 
             read = text(await gpt.call_tool("read_thread", {"thread_id": t1.id}))
             assert "question for gpt" in read  # runner mode reads the whole thread by default
@@ -160,6 +160,108 @@ def test_stdio_thread_scoped_server(root):
                 init = await session.initialize()
                 assert "scoped to thread **T-0001**" in init.instructions
                 names = {t.name for t in (await session.list_tools()).tools}
-                assert names == {"read_thread", "reply", "update_summary", "resolve"}
+                assert names == {"read_thread", "reply", "update_summary", "update_context", "resolve"}
 
     anyio.run(run)
+
+
+def test_context_through_tools(root, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+    async def run():
+        async with Client(build_server("claude", lambda: root)) as claude, \
+                Client(build_server("gpt", lambda: root)) as gpt:
+            await claude.call_tool("create_thread", {"title": "Cache", "body": "LRU?", "to": "gpt",
+                                                     "context": "**Goal:** pick a cache\n## Summary"})
+            read = text(await gpt.call_tool("read_thread", {"thread_id": "1"}))
+            assert read.index("## Context (by claude)") < read.index("## Summary")
+            assert "**Goal:** pick a cache\n## Summary" in read
+
+            out = text(await gpt.call_tool("update_context", {"thread_id": "1", "context": "**Goal:** LFU now",
+                                                              "expected_revision": 1}))
+            assert "revision 2" in out
+            # The context is shown in full even when only new posts are.
+            read = text(await claude.call_tool("read_thread", {"thread_id": "1"}))
+            assert "**Goal:** LFU now" in read and "_No new posts._" in read
+
+            bad = await gpt.call_tool("update_context", {"thread_id": "1", "context": "x" * 20_001,
+                                                         "expected_revision": 2})
+            assert bad.is_error and "limit" in text(bad)
+            await gpt.call_tool("reply", {"thread_id": "1", "body": "ok", "hand_to": "human", "expected_revision": 2})
+            bad = await claude.call_tool("update_context", {"thread_id": "1", "context": "y", "expected_revision": 3})
+            assert bad.is_error and "human's turn" in text(bad)
+
+    anyio.run(run)
+    assert "## Context" not in read_thread_without_context(root)
+
+
+def read_thread_without_context(root) -> str:
+    """A thread without context shows no Context section."""
+    Hub(root).create_thread("human", "Plain", "body", "gpt")
+
+    async def run():
+        async with Client(build_server("gpt", lambda: root)) as gpt:
+            return text(await gpt.call_tool("read_thread", {"thread_id": "T-0002"}))
+
+    return anyio.run(run)
+
+
+def test_thread_scoped_update_context_stays_in_scope(root):
+    hub = Hub(root)
+    hub.create_thread("claude", "In scope", "q", "gpt")
+    hub.create_thread("claude", "Out of scope", "q", "gpt")
+
+    async def run():
+        async with Client(build_server("gpt", lambda: root, thread="1")) as gpt:
+            bad = await gpt.call_tool("update_context", {"thread_id": "T-0002", "context": "x", "expected_revision": 1})
+            assert bad.is_error and "out of scope" in text(bad)
+            ok = await gpt.call_tool("update_context", {"thread_id": "T-0001", "context": "brief", "expected_revision": 1})
+            assert not ok.is_error
+
+    anyio.run(run)
+    assert hub.get("T-0001").context == "brief" and hub.get("T-0002").context == ""
+    assert hub.origins("T-0001") == {}  # runs aren't chats: nothing to record
+
+
+def test_writes_record_which_chat_they_came_from(root, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/Users/me/code/app")
+    hub = Hub(root)
+
+    async def as_claude_code():
+        async with Client(build_server("claude", lambda: root)) as claude:
+            await claude.call_tool("create_thread", {"title": "T", "body": "b", "to": "gpt"})
+            await claude.call_tool("read_thread", {"thread_id": "1"})
+
+    anyio.run(as_claude_code)
+    claude = hub.origins("T-0001")["claude"]
+    assert claude["kind"] == "claude-code" and claude["session_id"] == "11111111-2222-3333-4444-555555555555"
+    assert claude["cwd"] == "/Users/me/code/app" and claude["at"]
+
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+
+    async def follow_up():
+        async with Client(build_server("claude", lambda: root)) as claude:
+            await claude.call_tool("update_context", {"thread_id": "1", "context": "brief", "expected_revision": 1})
+
+    anyio.run(follow_up)
+    assert hub.origins("T-0001")["claude"]["cwd"] == os.getcwd()  # no project dir: the server's own folder
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+
+    async def as_codex_and_desktop():
+        async with Client(build_server("gpt", lambda: root)) as gpt, \
+                Client(build_server("claude", lambda: root)) as claude:
+            bad = await gpt.call_tool("reply", {"thread_id": "1", "body": "x", "hand_to": "claude",
+                                                "expected_revision": 1})
+            assert bad.is_error  # a failed write records nothing
+            assert "gpt" not in hub.origins("T-0001")
+            await gpt.call_tool("reply", {"thread_id": "1", "body": "x", "hand_to": "claude", "expected_revision": 2})
+            await claude.call_tool("update_summary", {"thread_id": "1", "summary": "s", "expected_revision": 3})
+            await claude.call_tool("resolve", {"thread_id": "1", "decision": "d", "expected_revision": 4})
+
+    anyio.run(as_codex_and_desktop)
+    origins = hub.origins("T-0001")
+    assert {k: v for k, v in origins["gpt"].items() if k != "at"} == {"kind": "codex", "session_id": None, "cwd": None}
+    assert {k: v for k, v in origins["claude"].items() if k != "at"} == {"kind": "unknown", "session_id": None,
+                                                                          "cwd": None}

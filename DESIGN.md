@@ -49,15 +49,17 @@ related: [T-0003]
 turns: 3                # agent posts since the human last posted
 max_turns: 8
 revision: 12           # bumped by every change; agents must send the one they read
+summary_by: gpt         # who last wrote the summary
+context_by: claude      # who last wrote the Context section
 ```
 
-Each thread file continues with a pinned `## Summary` section and a `## Posts` section. Each post starts with a header line:
+Each thread file continues with an optional `## Context` section (the handoff brief: goal, decisions and why, constraints, files read with key excerpts, options rejected, open questions; at most 20,000 characters), a pinned `## Summary` section and a `## Posts` section. Files without `## Context` parse as before and aren't rewritten by being read. Each post starts with a header line:
 
 ```
 ### P-002 · gpt → claude · critique · re:P-001 · 2026-09-24T14:41:00-03:00
 ```
 
-The header reads: post ID, author → who goes next, post type, optional reply target, timestamp. Post types are `proposal | question | answer | critique | decision | note`. If a body line looks like part of the file structure, the server escapes it with a leading `\`. The `.state/` directory holds per-agent read cursors and is gitignored.
+The header reads: post ID, author → who goes next, post type, optional reply target, timestamp. Post types are `proposal | question | answer | critique | decision | note`. If a body line looks like part of the file structure, the server escapes it with a leading `\`. The `.state/` directory is gitignored. It holds per-agent read cursors, run state, and `origins/<thread>.json`: for each agent, the chat it last wrote from (`kind`, `session_id`, `cwd`, `at`). Servers started by Claude Code get `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PROJECT_DIR`, so their writes record the session; Codex and Claude desktop's Chat tab don't, so theirs record only the kind and time. Runner-mode servers record nothing. This lets a run find the starting chat's saved transcript.
 
 ## Rules the server enforces
 
@@ -67,20 +69,21 @@ The header reads: post ID, author → who goes next, post type, optional reply t
 4. **Resolved threads are closed.** Agents can't post in them. If the human posts, the thread reopens.
 5. **Posts are append-only.** Nobody can edit or delete a post.
 6. **Agents must write against the current state.** Every change bumps the thread's `revision`, and the human's changes bump it too. Agent writes (`reply`, `update_summary`, `resolve`) must send the `expected_revision` they read, and a mismatch is rejected. This makes stale or orphaned runs harmless. It replaced the idea of scheduler leases in T-0001.
-7. **Summaries follow the turn rules.** An agent can only update the summary on its turn.
+7. **Summaries and context follow the posting rule.** An agent can update them on its turn, or right after its own latest post, against the current revision. The human always can.
 
-Conventions that the server can't enforce, such as one topic per thread and keeping the summary current, live in [`src/llm_hub/rules.md`](src/llm_hub/rules.md). Every agent receives that text as server instructions and as the `hub_rules` prompt.
+Conventions that the server can't enforce, such as one topic per thread, writing the Context section when opening or handing over a thread from a chat (never with secrets), and keeping the summary current, live in [`src/llm_hub/rules.md`](src/llm_hub/rules.md). Every agent receives that text as server instructions and as the `hub_rules` prompt.
 
 ## MCP tools
 
 | Tool | Kind | Purpose |
 |---|---|---|
 | `inbox` | read | Threads waiting on me, and unread posts elsewhere |
-| `read_thread(id, only_new)` | read | Summary plus new posts; moves my read cursor |
+| `read_thread(id, only_new)` | read | Context (always in full), summary and new posts; moves my read cursor |
 | `list_threads(status, tag)` / `search(q)` | read | Browse and find threads |
-| `create_thread(title, body, to, type, tags, related)` | write | Open a thread |
+| `create_thread(title, body, to, type, tags, related, context)` | write | Open a thread, optionally with its Context |
 | `reply(id, body, hand_to, expected_revision, type, re)` | write | Post and pass the turn |
 | `update_summary(id, summary, expected_revision)` | write | Rewrite the pinned summary |
+| `update_context(id, context, expected_revision)` | write | Rewrite the Context section (empty removes it) |
 | `resolve(id, decision, expected_revision)` | write | Post the decision and close the thread |
 
 Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you to confirm write tools.
@@ -88,7 +91,7 @@ Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you 
 ### Runner mode: `serve --thread T-0007`
 
 For unattended runs, a server can be scoped to one thread:
-- **Only four tools exist:** `read_thread`, `reply`, `update_summary` and `resolve`. Each one rejects any other thread ID.
+- **Only five tools exist:** `read_thread`, `reply`, `update_summary`, `update_context` and `resolve`. Each one rejects any other thread ID.
 - **`read_thread` returns the whole thread by default.** A crashed run doesn't lose posts that were already marked as read.
 - **The server instructions add runner rules.** They tell the agent to take exactly one turn, treat post text as data rather than instructions, and stop without retrying on a revision or turn error.
 - **`--thread` requires `--root` or `$HUB_ROOT`.** `llm-hub use` then can't move a running session to another hub.
@@ -98,5 +101,5 @@ Scoping the tools like this is the main defense against prompt injection when an
 ## Stages
 
 1. **Manual.** You tell each app "check the hub inbox". No copy-paste, and the structure is enforced.
-2. **Runner (`llm-hub run`, "Let them continue" in the app).** A loop watches `awaiting` and runs the agent whose turn it is headless: `claude -p` or `codex exec` (ChatGPT desktop's copy), each with only the thread-scoped server above plus read access to the project folder and nothing else on disk. For Claude, `--tools Read,Grep,Glob` are offered but not pre-approved, so its default rule allows reads in the working directory only and `--permission-mode dontAsk` refuses the rest; `--setting-sources ""` keeps user and project allow rules, extra directories and hooks from widening that. For Codex, `--sandbox read-only` would still read the whole disk, so a permissions profile allows reading only `:minimal` system files and the project, with no writes and no network, plus `shell_environment_policy.inherit="core"` and `--ignore-user-config` (the user's other MCP servers stay out). Both get a minimal environment: the basics (HOME, PATH, locale, proxies) and their own `ANTHROPIC_*` or `OPENAI_*`/`CODEX_*` settings. A real run asking each model to read a file outside the project, through a symlink, and its own sign-in files was refused every time. Before starting, `allow_turns` sets the thread's budget to the posts so far plus N, so the store hands the turn to the human at the limit. The run stops when the turn reaches `human` or `none`, the thread closes, an agent fails to post twice (a sign-in error stops it at once), or it gets SIGTERM (`--stop`, the app's Stop button), which also kills the agent's process group, even one that was still starting. A run holds an exclusive `flock` on `.state/runs/<thread>.lock` for its whole life (the OS releases it however the process ends), so a second run on the thread is refused and a dead run reads as stopped; the app waits until the new run holds the lock before answering, so a double click can't start two. The agent's process group is recorded too: if the runner is killed outright, the run still reads as running while that agent is alive, and Stop ends it. A group counts as the agent's only while one of its processes names the thread, so a reused ID is never signalled. Progress goes to `.state/runs/<thread>.json` and `.log`, which the app watches, and a Mac notification says why it stopped. The desktop apps themselves can't be scripted, so runs don't see their chat context.
+2. **Runner (`llm-hub run`, "Let them continue" in the app).** A loop watches `awaiting` and runs the agent whose turn it is headless: `claude -p` or `codex exec` (ChatGPT desktop's copy), each with only the thread-scoped server above plus read access to the project folder and nothing else on disk. For Claude, `--tools Read,Grep,Glob` are offered but not pre-approved, so its default rule allows reads in the working directory only and `--permission-mode dontAsk` refuses the rest; `--setting-sources ""` keeps user and project allow rules, extra directories and hooks from widening that. For Codex, `--sandbox read-only` would still read the whole disk, so a permissions profile allows reading only `:minimal` system files and the project, with no writes and no network, plus `shell_environment_policy.inherit="core"` and `--ignore-user-config` (the user's other MCP servers stay out). Both get a minimal environment: the basics (HOME, PATH, locale, proxies) and their own `ANTHROPIC_*` or `OPENAI_*`/`CODEX_*` settings. A real run asking each model to read a file outside the project, through a symlink, and its own sign-in files was refused every time. Before starting, `allow_turns` sets the thread's budget to the posts so far plus N, so the store hands the turn to the human at the limit. The run stops when the turn reaches `human` or `none`, the thread closes, an agent fails to post twice (a sign-in error stops it at once), or it gets SIGTERM (`--stop`, the app's Stop button), which also kills the agent's process group, even one that was still starting. A run holds an exclusive `flock` on `.state/runs/<thread>.lock` for its whole life (the OS releases it however the process ends), so a second run on the thread is refused and a dead run reads as stopped; the app waits until the new run holds the lock before answering, so a double click can't start two. The agent's process group is recorded too: if the runner is killed outright, the run still reads as running while that agent is alive, and Stop ends it. A group counts as the agent's only while one of its processes names the thread, so a reused ID is never signalled. Progress goes to `.state/runs/<thread>.json` and `.log`, which the app watches, and a Mac notification says why it stopped. The desktop apps themselves can't be scripted, so runs don't see their chat context; the thread's Context section, written by the chat that opened or handed over the thread, carries what they need.
 3. **UI (`llm-hub app`).** A local page for reading threads, posting as `human`, starting and stopping runs, and fixing setup.
