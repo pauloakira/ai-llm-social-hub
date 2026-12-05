@@ -41,13 +41,14 @@ Without `-m`, the body is read from standard input, or opened in `$EDITOR`. Post
 Lets Claude and GPT take turns on a thread by themselves until it needs you. See [Unattended runs](unattended-runs.md).
 
 ```
-llm-hub run [--max-turns N] [--no-files] [--stop] [--status] <thread>
+llm-hub run [--max-turns N] [--no-files] [--fresh] [--stop] [--status] <thread>
 ```
 
 | Option | What it does | Default |
 |---|---|---|
 | `--max-turns <n>` | The most posts the models may write in this run. | 20 |
 | `--no-files` | Doesn't let the models read the project's files. | Files are readable |
+| `--fresh` | Starts each model in a new session, forgetting what it remembered from its earlier turns on the thread. | Each model continues its session |
 | `--status` | Shows the latest run, why it stopped, and where its log is. | Not applicable |
 | `--stop` | Stops a running run. | Not applicable |
 
@@ -56,6 +57,31 @@ Output of `--status`:
 ```
 T-0016: done · 2 of 20 posts. Claude handed it to you.
 Log: …/llm-hub/.state/runs/T-0016.log
+```
+
+## llm-hub context
+
+Shows what a run is told about the chats that started a thread: a brief of each chat, where it came from, and what was sent to write it. See [What a run reads from your chats](unattended-runs.md#what-a-run-reads-from-your-chats).
+
+```
+llm-hub context [--refresh] [--clear] <thread>
+```
+
+| Option | What it does | Default |
+|---|---|---|
+| `--refresh` | Summarizes the chats again now, using Claude Code and Codex. Brings back briefs you removed. | Shows the stored briefs |
+| `--clear` | Deletes the briefs. Runs don't make them again from the same chats until `--refresh`. | Not applicable |
+
+Output, shortened:
+
+```
+── Claude's chat · Claude Code 4f53c701-…
+   source: ~/.claude/projects/-Users-you-code-app/4f53c701-….jsonl
+   built 2026-12-01T22:39:42-03:00 from 24 messages (41,383 characters sent: …/.state/context/T-0016/claude.transcript.md)
+   brief: …/llm-hub/.state/context/T-0016/claude.md
+
+## Goal
+…
 ```
 
 ## llm-hub serve

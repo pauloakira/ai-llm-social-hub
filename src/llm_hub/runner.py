@@ -13,6 +13,10 @@ Progress is kept in <hub>/.state/runs/<thread>.json (and .log) so the app and `l
 A run holds an exclusive lock on <thread>.lock for its whole life, so two runs can't start on one thread and a run
 that died reads as stopped. The agent taking a turn is recorded too, so if the run itself is killed, its agent can
 still be found and stopped.
+
+Each agent keeps one headless session per thread and resumes it on its later turns, so it remembers what it read and
+thought in its earlier turns, also across runs (<thread>.sessions.json). A session that can't be resumed is replaced
+by a fresh one, never failing the run, and a session is retired after `memory_turns` turns to bound its growth.
 """
 
 from __future__ import annotations
@@ -20,28 +24,35 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
 import tomllib
+import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id
+from . import handoff
+from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now
 
 DEFAULT_TURNS = 20
 TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
+MEMORY_TURNS = 6  # turns one agent session may take before a fresh one starts (hub.yaml `memory_turns`; 0 = off)
 HUB_TOOLS = ("read_thread", "reply", "update_summary", "update_context", "resolve")
 READ_TOOLS = ("Read", "Grep", "Glob")
 AUTH_ERRORS = ("Not logged in", "Please run /login", "Failed to authenticate", "OAuth session expired", "401 Unauthorized")
+# A session that has grown too big for the model: retire it so the next turn starts fresh.
+# Kept to the CLIs' exact error texts: a thread that merely talks about context windows mustn't trigger it.
+CONTEXT_ERRORS = ("Prompt is too long", "context_length_exceeded", "ran out of room in the model's context window")
 
 PROMPT = """It's your turn ({agent}) on LLM Hub thread {thread}. You are running unattended: nobody reads this session, \
 so if you need something from the human, ask in the thread and hand the turn to human.
-
-1. Call read_thread('{thread}').
+{memory}{background}
+1. {read_briefs}Call read_thread('{thread}').
 2. {files}
 3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to the other agent, or to \
 human when you need a decision or information only the human has), or resolve when the thread's goal is met.
@@ -52,6 +63,9 @@ This run allows about {left} more agent posts. Don't pad the thread: when the go
 FILES_ON = ("The project is your working directory ({repo}). You can read its files (read-only) to check claims "
             "yourself instead of asking for excerpts. You can't edit files, run builds or use the internet.")
 FILES_OFF = "You only have the thread: you can't read the project's files."
+READ_BRIEFS = "Read the briefs listed above first (they may have changed since your last turn). "
+RESUMED = ("\nYou took earlier turns on this thread in this session, so you may remember what you read and worked out "
+           "then. The thread may have changed since: still read it again and go by what it says now.\n")
 
 
 # ---------- the agents' command-line tools ----------
@@ -110,14 +124,42 @@ def find_codex() -> str | None:
 
 
 @dataclass
+class Session:
+    """The agent session a turn runs in. `resume` continues an earlier session; otherwise a new, saved one starts,
+    whose ID is `id` when the CLI lets us choose it, or read from its output afterwards (`Agent.session_id`)."""
+
+    id: str | None
+    resume: bool = False
+
+
+@dataclass
 class Agent:
     """How to run one agent for one turn."""
 
     name: str
     exe: str | None
     env_prefixes = ()
+    remembers = False  # whether turns can run in a saved session that later turns resume
 
-    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool) -> list[str]:
+    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
+                session: Session | None = None) -> list[str]:
+        """The command line for one turn. With no `session` it runs in a throwaway session that isn't saved."""
+        raise NotImplementedError
+
+    def new_session(self) -> Session:
+        return Session(None)
+
+    def session_id(self, output: str, session: Session) -> str | None:
+        """The ID of the session a turn ran in, to resume it next time."""
+        return session.id
+
+    def workdir(self, repo: Path, files: bool) -> Path:
+        """The folder the agent's session runs in (and is saved under)."""
+        return Path(repo)
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        """A one-shot command that answers the prompt on stdin with no tools, no MCP servers and nothing saved (used
+        to summarize a chat transcript). Its answer is on stdout, or in `output` when the CLI writes it there."""
         raise NotImplementedError
 
     def env(self) -> dict[str, str]:
@@ -130,16 +172,37 @@ class Agent:
 
 class ClaudeAgent(Agent):
     env_prefixes = CLAUDE_PREFIXES
+    remembers = True
 
-    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool) -> list[str]:
+    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
+                session: Session | None = None) -> list[str]:
         mcp = {"mcpServers": {"llm-hub": {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}
         # Only the hub tools are pre-approved. Read/Grep/Glob are offered but not approved, so Claude's default rule
         # applies: reading inside the working directory (the project) is allowed, and reading anywhere else would
         # need a prompt, which dontAsk turns into a refusal. Pre-approving them would allow reading the whole disk.
         # No setting sources: the user's or project's allow rules, extra directories and hooks can't widen that.
+        # A resumed session gets exactly the same flags: nothing from the earlier turns carries over but the chat.
+        if session is None:
+            memory = ["--no-session-persistence"]
+        else:
+            memory = ["--resume", session.id] if session.resume else ["--session-id", session.id]
         return [self.exe, "-p", prompt, "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
                 "--tools", ",".join(READ_TOOLS) if files else "",
                 "--allowedTools", ",".join(f"mcp__llm-hub__{t}" for t in HUB_TOOLS),
+                "--permission-mode", "dontAsk", "--setting-sources", "", *memory]
+
+    def env(self) -> dict[str, str]:
+        # Claude Code 2.1 connects --mcp-config servers in the background in -p mode, so the model may answer before
+        # the hub tools exist and end the turn without posting. This makes it wait for them, as earlier versions did.
+        return {**agent_env(self.env_prefixes), "MCP_CONNECTION_NONBLOCKING": "0"}
+
+    def new_session(self) -> Session:
+        return Session(str(uuid.uuid4()))  # Claude lets us choose the ID up front
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        # No tools at all, an empty MCP config, no settings, nothing saved; the prompt comes on stdin, so the chat
+        # excerpt never shows up in the process list.
+        return [self.exe, "-p", "--tools", "", "--mcp-config", json.dumps({"mcpServers": {}}), "--strict-mcp-config",
                 "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence"]
 
     def login_problem(self) -> str | None:
@@ -164,17 +227,25 @@ def no_files_dir() -> Path:
     return path
 
 
+CODEX_SESSION_ID = re.compile(r"^session id: ([0-9a-fA-F-]{36})\s*$", re.MULTILINE)
+
+
 class CodexAgent(Agent):
     env_prefixes = CODEX_PREFIXES
+    remembers = True
 
-    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool) -> list[str]:
-        workdir = Path(repo) if files else no_files_dir()
+    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
+                session: Session | None = None) -> list[str]:
+        workdir = self.workdir(repo, files)
         # The built-in read-only sandbox can still read the whole disk. This profile lets the shell read only the
         # system files a command needs (":minimal") and the working folder, and write nothing; with no network
         # section it has no network either. The hub server runs outside it, so posting still works.
+        # A resumed turn (`exec <same options> resume <id> <prompt>`) gets every option below again; the sandbox
+        # was checked to refuse the same reads on a resumed turn as on a fresh one.
         readable = {":minimal": "read", str(workdir): "read"}
         table = "{" + ", ".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in readable.items()) + "}"
-        cmd = [self.exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-C", str(workdir),
+        saved = [] if session is not None else ["--ephemeral"]
+        cmd = [self.exe, "exec", "--skip-git-repo-check", *saved, "--ignore-user-config", "-C", str(workdir),
                "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}",
                "-c", f'default_permissions="{CODEX_PROFILE}"',
                "-c", 'shell_environment_policy.inherit="core"',  # shell commands see only HOME, PATH and the like
@@ -184,7 +255,34 @@ class CodexAgent(Agent):
         # --ignore-user-config keeps the user's other MCP servers out; carry over their model choice.
         for key, value in codex_model_settings().items():
             cmd += ["-c", f"{key}={json.dumps(value)}"]
+        if session is not None and session.resume:
+            cmd += ["resume", session.id]
         return [*cmd, prompt]
+
+    def workdir(self, repo: Path, files: bool) -> Path:
+        return Path(repo) if files else no_files_dir()
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        # Codex can't be given no tools, so its shell gets the same profile as a run, reading only system files and
+        # the empty `workdir`, with no network, no MCP servers (--ignore-user-config) and nothing saved. The prompt
+        # comes on stdin ("-"); the answer alone goes to `output`.
+        table = "{" + f'":minimal"="read", {json.dumps(str(workdir))}="read"' + "}"
+        cmd = [self.exe, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-C", str(workdir),
+               "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}",
+               "-c", f'default_permissions="{CODEX_PROFILE}"',
+               "-c", 'shell_environment_policy.inherit="core"',
+               "-c", 'approval_policy="never"']
+        for key, value in codex_model_settings().items():
+            cmd += ["-c", f"{key}={json.dumps(value)}"]
+        # A summary doesn't need the user's top reasoning effort, which can take many minutes.
+        return [*cmd, "-c", 'model_reasoning_effort="medium"', "-o", str(output), "-"]
+
+    def session_id(self, output: str, session: Session) -> str | None:
+        """Codex picks a new session's ID itself and prints it in its header ("session id: …")."""
+        if session.resume:
+            return session.id
+        found = CODEX_SESSION_ID.search(output or "")
+        return found.group(1) if found else None
 
     def login_problem(self) -> str | None:
         if not self.exe:
@@ -239,6 +337,88 @@ def log_path(hub_root: Path, thread: str) -> Path:
 
 def lock_path(hub_root: Path, thread: str) -> Path:
     return runs_dir(hub_root) / f"{normalize_thread_id(thread)}.lock"
+
+
+def sessions_path(hub_root: Path, thread: str) -> Path:
+    return runs_dir(hub_root) / f"{normalize_thread_id(thread)}.sessions.json"
+
+
+class SessionStore:
+    """Each agent's saved session on one thread: {"sessions": {key: {"agent", "id", "cwd", "files", "created",
+    "turns"}}, "retired": {agent: [old ids]}}. Runs with and without the project's files keep separate sessions
+    (key "claude" vs "claude/no-files"): they run in different folders and must not share what they read. Retired
+    IDs are kept so a chat handoff never mistakes one of the runner's own sessions for the human's chat. Only the
+    run holding the thread's lock writes it."""
+
+    KEEP_RETIRED = 50
+
+    def __init__(self, hub_root: Path, thread: str):
+        self.path = sessions_path(hub_root, thread)
+        try:
+            self.data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.data = {}
+        self.data.setdefault("sessions", {})
+        self.data.setdefault("retired", {})
+
+    @staticmethod
+    def key(agent: str, files: bool) -> str:
+        return agent if files else f"{agent}/no-files"
+
+    def get(self, agent: str, files: bool, cwd: Path, max_turns: int) -> dict | None:
+        """The session to resume, or None when there's none or it has done its share of turns (`max_turns`) or ran
+        in another folder."""
+        entry = self.data["sessions"].get(self.key(agent, files))
+        if not entry or not entry.get("id") or entry.get("cwd") != str(cwd):
+            return None
+        if int(entry.get("turns", 0)) >= max_turns:
+            self.retire(agent, files)
+            return None
+        return entry
+
+    def record(self, agent: str, files: bool, session_id: str, cwd: Path) -> None:
+        """A turn ran in `session_id`: count it, or start counting a new session (retiring the old one)."""
+        key = self.key(agent, files)
+        entry = self.data["sessions"].get(key)
+        if entry and entry.get("id") == session_id:
+            entry["turns"] = int(entry.get("turns", 0)) + 1
+        else:
+            self.retire(agent, files)
+            self.data["sessions"][key] = {"agent": agent, "id": session_id, "cwd": str(cwd), "files": files,
+                                          "created": now(), "turns": 1}
+        self.save()
+
+    def retire(self, agent: str, files: bool) -> None:
+        entry = self.data["sessions"].pop(self.key(agent, files), None)
+        if entry and entry.get("id"):
+            old = self.data["retired"].setdefault(agent, [])
+            old.append(entry["id"])
+            del old[: -self.KEEP_RETIRED]
+            self.save()
+
+    def clear(self) -> None:
+        for key, entry in list(self.data["sessions"].items()):
+            self.retire(entry.get("agent", key.split("/")[0]), entry.get("files", "/" not in key))
+
+    def ids(self, agent: str | None = None) -> set[str]:
+        """Every session the runner has used for `agent` (or anyone) on this thread, current and retired."""
+        current = {e["id"] for e in self.data["sessions"].values() if e.get("id") and agent in (None, e.get("agent"))}
+        retired = {i for a, ids in self.data["retired"].items() if agent in (None, a) for i in ids}
+        return current | retired
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2))
+        os.replace(tmp, self.path)
+
+
+def memory_turns(hub: Hub) -> int:
+    """How many turns one agent session may take (hub.yaml `memory_turns`); 0 turns memory off."""
+    try:
+        return max(0, int(hub.config.get("memory_turns", MEMORY_TURNS)))
+    except (TypeError, ValueError):
+        return MEMORY_TURNS
 
 
 def take_lock(hub_root: Path, thread: str) -> int | None:
@@ -424,22 +604,29 @@ def run(
     turn_timeout: float = TURN_TIMEOUT,
     on_change: Callable[[RunState], None] = lambda s: None,
     alert: Callable[[str], None] = notify,
+    fresh: bool = False,
 ) -> RunState:
-    """Run agents on the thread until it needs the human. `mcp_command` is the llm-hub that serves each session."""
+    """Run agents on the thread until it needs the human. `mcp_command` is the llm-hub that serves each session.
+    `fresh` starts every agent in a new session instead of resuming the one from earlier turns."""
     agents = default_agents() if agents is None else agents
     lock = take_lock(Hub(hub_root).root, thread_id)
     if lock is None:
         raise HubError(f"{normalize_thread_id(thread_id)} is already running. Stop it first.")
     try:
-        return _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeout, on_change, alert)
+        return _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeout, on_change, alert, fresh)
     finally:
         os.close(lock)
 
 
-def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeout, on_change, alert) -> RunState:
+def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeout, on_change, alert,
+         fresh=False) -> RunState:
     hub, tid = preflight(hub_root, thread_id, agents, locked=True)
     hub.allow_turns(tid, max_turns)
     state = RunState(thread=tid, pid=os.getpid(), max_turns=max_turns)
+    sessions = SessionStore(hub.root, tid)
+    session_turns = memory_turns(hub)
+    if fresh:
+        sessions.clear()
     child: list[subprocess.Popen] = []
     stopping = [False]
 
@@ -471,6 +658,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
     try:
         with log.open("a") as out:
             out.write(f"\n=== run started {time.strftime('%Y-%m-%d %H:%M:%S')} · up to {max_turns} agent posts ===\n")
+            note = lambda line: (out.write(line + "\n"), out.flush())  # noqa: E731
+            handoff.build(hub, tid, agents, log=note, stop=lambda: stopping[0])  # briefs of the starting chats
             for _ in range(max_turns * 2 + 4):  # a safety net; the budget and the checks below end the run first
                 if stopping[0]:
                     return finish("stopped", "Stopped. The thread is as the agents left it.")
@@ -492,13 +681,26 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     return finish("failed", f"There's no way to run {awaiting} here.")
 
                 before = len(t.posts)
+                # The agent's own session from its earlier turns, else a new saved one (None: memory is off).
+                session = None
+                session_dir = agent.workdir(hub.root.parent, files)
+                if agent.remembers and session_turns:
+                    saved = sessions.get(awaiting, files, session_dir, session_turns)
+                    session = Session(saved["id"], resume=True) if saved else agent.new_session()
+                if handoff.stale(hub, tid):  # the human went on in that chat: summarize it again
+                    handoff.build(hub, tid, agents, log=note, stop=lambda: stopping[0])
                 prompt = PROMPT.format(agent=awaiting, thread=tid, left=max(1, max_turns - state.posts),
-                                       files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent))
+                                       files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent),
+                                       memory=RESUMED if session and session.resume else "",
+                                       background=(about := background(hub, tid, files)),
+                                       read_briefs=READ_BRIEFS if about and files else "")
                 mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", awaiting, "--thread", tid]
                 update(agent=awaiting)
-                out.write(f"\n--- {awaiting} · {time.strftime('%H:%M:%S')} ---\n")
+                how = f" · resuming session {session.id}" if session and session.resume else ""
+                out.write(f"\n--- {awaiting} · {time.strftime('%H:%M:%S')}{how} ---\n")
                 out.flush()
-                proc = subprocess.Popen(agent.command(prompt, mcp_cmd, hub.root.parent, files), cwd=hub.root.parent,
+                command = agent.command(prompt, mcp_cmd, hub.root.parent, files, session=session)
+                proc = subprocess.Popen(command, cwd=hub.root.parent,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, start_new_session=True, env=agent.env())
                 child[:] = [proc]
@@ -520,12 +722,21 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 mine = [p for p in after.posts[before:] if p.author == awaiting]
                 if mine or after.meta["status"] != "open":
                     failures = 0
+                    if session:
+                        remember(sessions, agent, files, session, output, session_dir, out)
                     update(posts=state.posts + len(mine), agent=None)
                     continue
                 if stopping[0]:
                     continue
                 if any(err in (output or "") for err in AUTH_ERRORS):
                     return finish("failed", agent.login_problem() or f"{awaiting} couldn't sign in.")
+                if session and session.resume:
+                    # Memory must never cost a run: drop the session and give the turn again in a fresh one.
+                    sessions.retire(awaiting, files)
+                    out.write(f"\n[llm-hub] {awaiting} didn't post in its resumed session; trying a fresh session.\n")
+                    out.flush()
+                    update(agent=None)
+                    continue
                 failures += 1
                 update(agent=None)
                 if failures >= 2:
@@ -539,6 +750,28 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
         if child:  # never leave an agent running behind a run that ended (a crash, Ctrl-C)
             kill_group(child[0].pid, grace=1.0)
             state.agent_pgid = 0
+
+
+def background(hub: Hub, tid: str, files: bool) -> str:
+    """The part of a turn's prompt about the briefs of the human's chats; never fails a turn."""
+    try:
+        text = handoff.for_prompt(hub.root, tid, files) if handoff.enabled(hub) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+    return f"\n{text}" if text else ""
+
+
+def remember(sessions: SessionStore, agent: Agent, files: bool, session: Session, output: str, workdir: Path,
+             log) -> None:
+    """After a turn that posted: keep its session for the agent's next turn, unless it has outgrown the model."""
+    if any(err in (output or "") for err in CONTEXT_ERRORS):
+        sessions.retire(agent.name, files)
+        log.write(f"\n[llm-hub] {agent.name}'s session is getting too long; its next turn starts a fresh one.\n")
+        return
+    if session_id := agent.session_id(output, session):
+        sessions.record(agent.name, files, session_id, workdir)
+    else:
+        sessions.retire(agent.name, files)
 
 
 def start_detached(command: str, hub_root: Path, thread: str, max_turns: int, files: bool = True,

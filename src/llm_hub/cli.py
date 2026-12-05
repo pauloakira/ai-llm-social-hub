@@ -257,8 +257,44 @@ def cmd_run(args: argparse.Namespace) -> None:
             print(f"{time.strftime('%H:%M:%S')} {runner.display(state.agent)} is taking a turn…", flush=True)
         shown[0] = state.agent
 
-    state = runner.run(root, args.thread, args.max_turns, mcp_command=command, files=not args.no_files, on_change=show)
+    state = runner.run(root, args.thread, args.max_turns, mcp_command=command, files=not args.no_files, on_change=show,
+                       fresh=args.fresh)
     print(f"{state.status}: {state.reason} ({state.posts} agent posts)")
+
+
+def cmd_context(args: argparse.Namespace) -> None:
+    """Show (or rebuild, or delete) the briefs a run gets from the chats that started a thread."""
+    from . import handoff, runner
+
+    hub = Hub(resolve_root(args.root))
+    tid = hub.get(args.thread).id
+    if args.clear:
+        removed = handoff.remove(hub.root, tid)
+        print(f"Removed the briefs from {', '.join(map(runner.display, removed))}'s chats. Runs won't rebuild them "
+              f"from the same chats; `llm-hub context {tid} --refresh` brings them back." if removed
+              else f"{tid} has no briefs.")
+        return
+    if not handoff.enabled(hub):
+        print("Reading your chats is off for this hub (chat_context: false in hub.yaml).")
+        return
+    if args.refresh:
+        for result in handoff.build(hub, tid, runner.default_agents(), force=True, log=print):
+            if result["status"] == "missing":
+                print(f"No saved chat found for {runner.display(result['agent'])}.")
+    found = handoff.briefs(hub.root, tid)
+    if not found:
+        origins = hub.origins(tid)
+        print(f"{tid} has no briefs yet." + (" Run with --refresh to build them now." if origins else
+              " No chat has written to it through the hub, so there's nothing to summarize."))
+        return
+    for brief in found:
+        print(f"── {runner.display(brief['agent'])}'s chat · {handoff.KIND_NAME.get(brief.get('kind'), brief.get('kind'))}"
+              f" {brief.get('session_id')}")
+        print(f"   source: {brief.get('transcript')}")
+        print(f"   built {brief.get('built')} from {brief.get('messages')} messages "
+              f"({brief.get('excerpt_chars', 0):,} characters sent: {brief['transcript_path']})")
+        print(f"   brief: {brief['path']}\n")
+        print(brief["brief"].strip(), end="\n\n")
 
 
 def cmd_ls(args: argparse.Namespace) -> None:
@@ -404,9 +440,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("thread")
     p.add_argument("--max-turns", type=int, default=20, help="most agent posts in this run (default: 20)")
     p.add_argument("--no-files", action="store_true", help="don't let the agents read the project's files")
+    p.add_argument("--fresh", action="store_true",
+                   help="start each agent in a new session, forgetting its earlier turns on this thread")
     p.add_argument("--stop", action="store_true", help="stop a running run")
     p.add_argument("--status", action="store_true", help="show the latest run and where its log is")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("context", help="show what a run is told about the chats that started a thread")
+    p.add_argument("thread")
+    p.add_argument("--refresh", action="store_true", help="summarize the chats again now")
+    p.add_argument("--clear", action="store_true", help="delete the briefs; runs won't rebuild them until --refresh")
+    p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("ls", help="list threads")
     p.add_argument("--status", default="open", choices=["open", "resolved", "all"])

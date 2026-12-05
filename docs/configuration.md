@@ -18,6 +18,10 @@ These files live in `<project>/llm-hub/`.
 | `.state/runs/<thread>.json` | The latest run's status. | No, gitignored |
 | `.state/runs/<thread>.log` | The latest runs' output, for when something goes wrong. | No, gitignored |
 | `.state/runs/<thread>.lock` | Held while a run is alive. | No, gitignored |
+| `.state/runs/<thread>.sessions.json` | Each model's session on the thread, which its next turn continues, and the IDs of earlier ones. | No, gitignored |
+| `.state/context/<thread>/<model>.md` | The brief a run reads of the chat that model wrote to the thread from. | No, gitignored |
+| `.state/context/<thread>/<model>.transcript.md` | The trimmed, redacted conversation the brief was written from. | No, gitignored |
+| `.state/context/<thread>/<model>.json` | Where the brief came from (chat file, session ID, when it changed) and whether you removed it. | No, gitignored |
 
 ### Where a thread came from
 
@@ -42,6 +46,9 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 | `agents` | Who can take part. | List of names | `[claude, gpt, human]` |
 | `max_turns` | Model posts in a row before the turn passes to the human. | Number | 8 |
 | `repo_url` | Where GPT can read the pushed code. `""` hides it. | URL | The git `origin` remote |
+| `memory_turns` | Turns one model takes in one session during runs before it starts a fresh one. `0` starts fresh every turn. | Number | 6 |
+| `chat_context` | Whether runs read briefs of the chats that started a thread. `false` turns it off. | `true` or `false` | `true` |
+| `chat_context_chars` | How much of a chat, in characters, the brief is written from. The most recent part is kept. | Number | 60000 |
 
 ## Thread header fields
 
@@ -81,6 +88,8 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `LLM_HUB_CODEX` | Path of the `codex` command for runs. | The copy in ChatGPT desktop |
 | `EDITOR` | Editor for post bodies when you leave out `-m`. | `vi` |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` | Set by Claude Code for the servers it starts. `llm-hub serve` reads them to record where a thread came from. You don't set them. | Not set |
+| `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its chats. Runs look for Claude Code chats there. | `~/.claude` |
+| `CODEX_HOME` | Where Codex keeps its chats. Runs look for ChatGPT desktop chats in its `sessions/` folder. | `~/.codex` |
 
 The current hub is chosen in this order: `--root`, then `$HUB_ROOT`, then the hub picked with `llm-hub use`, then `./llm-hub`.
 
