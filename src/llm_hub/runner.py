@@ -397,7 +397,9 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         previous = read_state(hub.root, tid)
         if previous and previous.status == "running" and agent_group(previous):
             raise HubError(ORPHAN.format(agent=display(previous.agent or "an agent")))
-    elif (previous := load_state(hub.root, tid)) and previous.status == "running":
+    elif runner_pid(hub.root, tid) is not None or (
+        (previous := load_state(hub.root, tid)) and previous.status == "running"
+    ):  # the lock comes first: a run holds it a moment before it records that it's running
         raise HubError(f"{tid} is already running. Stop it first.")
     if thread.meta["status"] != "open":
         raise HubError(f"{tid} is closed. Reply to reopen it first.")
