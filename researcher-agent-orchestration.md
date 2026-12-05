@@ -110,7 +110,43 @@ No study directly compares full transcript, summary and isolated context on the 
 
 On using both models at all: the case is strongest for review coverage and read-heavy research, and weakest for two models writing the same code. A fresh session of the same model captures much of the review benefit; the second family adds coverage on top.
 
-## 5. What I couldn't verify or find
+## 5. Follow-up questions
+
+### Is there evidence for using different models on one task, and what works best?
+
+Yes, but it is thinner and more mixed than for the other questions. Mixing models helps mainly as a way to catch different errors, not as a way to produce better work by combining answers.
+
+- **Different models share many mistakes.** When two are both wrong they agree about 60% of the time against about 33% by chance (Kim et al. 2025, correlated errors), so a second family is less independent than it looks.
+- **Blending loses to repeating the best model.** At equal passes the best model repeated scored 65.7 against 59.1 for a blend of six (Self-MoA).
+- **Picking one answer works; merging does not.** The same mixed team scored 0.810 with a judge picking and 0.179 when blending (Maryanskyy 2026).
+- **A mixed pool raises the ceiling, but selection is the bottleneck.** Three models raised the best-possible SWE-bench score (73.4 against 70.0), yet the selected result was below Claude alone (65.67 against 66.40) (Trae Agent).
+- **Cross-model review adds coverage.** It was not significantly better than a fresh same-model session, but one of each found 56.7% of planted errors against 42.7% for two same-model reviews (Song 2026).
+- **Direction matters.** A stronger reviewer raised the pass rate; a weaker one lowered it and broke 11.2% of passing drafts (Xiang et al. 2026).
+
+The dynamics that work best:
+
+1. One model writes and the other reviews; two models writing the same code is the weakest setup.
+2. The reviewer starts in a fresh context with the work product and the acceptance criteria.
+3. Reviews advise and the author filters them, especially when the reviewer is weaker on that task.
+4. For decisions, each model answers independently, then one answer is picked by a test or a human.
+5. Findings are tied to something checkable, such as a test or a run result.
+
+The Song and Xiang results are small 2026 preprints, so cross-model review is promising rather than settled.
+
+### Is the best architecture a mix of sequential and parallel agents?
+
+Broadly yes, but the evidence supports a specific mix, and a single strong agent is still the best-supported starting point.
+
+- **Parallel for independent attempts and for reading.** Agents try the task or search separately without seeing each other's work, then one result is picked. Ten candidate patches scored 45.8% picked at random and 57.4% with a test-running selector (CodeMonkeys).
+- **Sequential for writing and review.** One agent writes, then a reviewer checks the result in a fresh context (Anthropic Jan 2026, Cognition).
+- **Parallel writing on one indivisible task fails.** Anthropic's 16 agents worked while tests split the work; on one indivisible task they all hit the same bug.
+- **Parallel work only pays when it splits cleanly.** Multi-agent results ranged from +80.8% to −70.0% by task, with sequential, tightly coupled tasks losing (Kim et al.).
+- **A single agent is often enough.** On the same model the best multi-agent research system scored 73.7 against 73.1 (LiveResearchBench), and adding agents stops helping once a single agent solves about 45% of a task type (Kim et al.).
+- **Cost.** Anthropic's research system beat a single agent by 90.2% on an internal eval at about 15 times chat tokens, so it is not an equal-budget win.
+
+In short: start with one agent, fan out in parallel only for independent work (searching, reading, alternative attempts), keep one writer, and put a fresh-context review after it. This is the best-supported design rather than a settled state of the art, since several supporting results are engineering write-ups without a single-agent baseline.
+
+## 6. What I couldn't verify or find
 
 - **No controlled study** compares full transcript, summary and isolated context on the same tasks, or debate against a single agent at equal tokens on repository-level coding or long research tasks.
 - **Cross-family versus same-family review** has no large, peer-reviewed, compute-matched test with frontier models. The three direct 2026 studies are small preprints that mix reviewer family with reviewer strength.
