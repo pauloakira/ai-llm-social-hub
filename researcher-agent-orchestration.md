@@ -146,6 +146,77 @@ Broadly yes, but the evidence supports a specific mix, and a single strong agent
 
 In short: start with one agent, fan out in parallel only for independent work (searching, reading, alternative attempts), keep one writer, and put a fresh-context review after it. This is the best-supported design rather than a settled state of the art, since several supporting results are engineering write-ups without a single-agent baseline.
 
+### Which architectures are best supported?
+
+There is no single winning architecture. Five patterns hold up, each for a different kind of task. They are ordered from the one to try first to the most specialised.
+
+| Architecture | What it is | Best for | Evidence |
+|---|---|---|---|
+| Single agent with tools | One strong model in a loop with tools and tests | Most coding tasks; tightly coupled work | Simple pipelines and a 100-line agent overtook the 2024 role-based teams on SWE-bench (Agentless, mini-SWE-agent) |
+| Parallel attempts plus a selector | Several independent runs, then a test or judge picks one | Coding where tests can rank candidates | Ten patches: 45.8% picked at random, 57.4% with a test-running selector (CodeMonkeys) |
+| Writer plus fresh-context reviewer | One agent writes; another checks the result without the writer's reasoning | Any work where errors are costly | A model judging its own patch in its own turn is more lenient than when shown it fresh (Khullar et al.) |
+| Lead with isolated sub-agents | A lead plans and hands out briefs; workers return summaries | Wide research and reading | Beat a single agent by 90.2% on an internal eval, at about 15 times chat tokens (Anthropic, June 2025) |
+| Planners with isolated workers | Planners split a long build; workers don't coordinate with each other | Very large builds that tests can divide | Flat peers with locks ran like two or three agents; planners with workers scaled (Cursor) |
+
+The first three rest on controlled comparisons. The last two rest mainly on vendor write-ups with no equal-budget single-agent baseline.
+
+What they share: one writer, isolation by default (a brief goes in and a summary comes out), and something checkable that decides the result. What has fallen out of favour: role-playing teams, open-ended debate, fully connected peers, and blending answers from several models.
+
+**Single agent with tools.** One model loops with tools and tests; nothing is handed between agents.
+
+```mermaid
+flowchart LR
+    T[Task] --> A[Agent: one model in a loop]
+    A --> R[Result]
+    A <--> X[Tools and tests]
+```
+
+**Parallel attempts plus a selector.** The attempts never see each other, and the selector picks one rather than merging them.
+
+```mermaid
+flowchart LR
+    T[Task] --> A1[Attempt 1]
+    T --> A2[Attempt 2]
+    T --> A3[Attempt 3]
+    A1 --> S[Selector: tests pick one]
+    A2 --> S
+    A3 --> S
+    S --> R[Result]
+```
+
+**Writer plus fresh-context reviewer.** The reviewer sees only the work, and its findings go back to the writer, who decides what to apply.
+
+```mermaid
+flowchart LR
+    T[Task] --> W[Writer]
+    W --> V[Reviewer: fresh context]
+    V -- findings --> W
+    V --> R[Result]
+```
+
+**Lead with isolated sub-agents.** All communication runs through the lead; sub-agents don't talk to each other.
+
+```mermaid
+flowchart TD
+    L[Lead agent: plans and writes the answer]
+    L <-- brief down, summary up --> S1[Sub-agent 1]
+    L <-- brief down, summary up --> S2[Sub-agent 2]
+    L <-- brief down, summary up --> S3[Sub-agent 3]
+```
+
+**Planners with isolated workers.** Workers each take one task and meet only at the shared repository, where tests check every change.
+
+```mermaid
+flowchart TD
+    P[Planner: splits the build into tasks]
+    P --> W1[Worker 1]
+    P --> W2[Worker 2]
+    P --> W3[Worker 3]
+    W1 --> X[Shared repository and tests]
+    W2 --> X
+    W3 --> X
+```
+
 ## 6. What I couldn't verify or find
 
 - **No controlled study** compares full transcript, summary and isolated context on the same tasks, or debate against a single agent at equal tokens on repository-level coding or long research tasks.
