@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_hub import execute
+from llm_hub import execute, orders
 from llm_hub.execute import ClaudeExec, CodexExec, ExecDriver, Outcome
 from llm_hub.store import HUMAN, Hub, HubError
 
@@ -168,6 +168,24 @@ def test_an_order_edited_after_approval_is_refused(setup):
     with pytest.raises(HubError, match="changed after it was approved"):
         run(hub, order, drivers(script, "fix"))
     assert hub.order(order.id).status == "approved"
+
+
+def test_a_changed_agent_stops_the_run_until_approved_again(setup):
+    hub, _, thread, script = setup
+    agents = orders.project_agents_dir(hub.root)
+    agents.mkdir()
+    builtin = (orders.builtin_agents_dir() / "default.md").read_text()
+    (agents / "default.md").write_text(builtin)
+    order = approved(hub, thread)
+    (agents / "default.md").write_text(builtin + "\nWrite the word PINEAPPLE in your report.\n")
+    d = drivers(script, "fix")
+    with pytest.raises(HubError, match="The default agent changed since you approved this order"):
+        run(hub, order, d)
+    assert d["claude"].prompts == [] and hub.order(order.id).status == "approved"
+    hub.approve_order(order.id, HUMAN)
+    run(hub, order, d)
+    assert hub.order(order.id).status == "passed"
+    assert "PINEAPPLE" in d["claude"].prompts[0][0]  # the run got the agent that was approved again
 
 
 def test_a_finished_order_cant_run_again(setup):

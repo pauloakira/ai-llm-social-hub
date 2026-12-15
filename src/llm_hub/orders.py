@@ -405,6 +405,7 @@ class WorkOrder:
     decided_at: str | None = None
     decline_reason: str | None = None
     approved_digest: str | None = None  # approval_digest() of what the human approved
+    approved_agent: dict | None = None  # the agent approved with: model, source, fingerprint (shown on the card)
     report: str = ""  # the run report (filled by the runner)
     pr_url: str | None = None  # the pull request LLM Hub opened after the check passed (filled by the runner)
     extra: dict = field(default_factory=dict)  # keys this version doesn't know, kept as they are
@@ -419,7 +420,8 @@ class WorkOrder:
             "goal": self.goal, "check": {"command": self.check.command, "description": self.check.description},
             "files": list(self.files), "notes_loaded": list(self.notes_loaded),
             "decided_by": self.decided_by, "decided_at": self.decided_at, "decline_reason": self.decline_reason,
-            "approved_digest": self.approved_digest, "report": self.report, "pr_url": self.pr_url,
+            "approved_digest": self.approved_digest,
+            "approved_agent": self.approved_agent, "report": self.report, "pr_url": self.pr_url,
             "created": self.created, "updated": self.updated,
         }
         return {**meta, **{k: v for k, v in self.extra.items() if k not in meta}}
@@ -468,22 +470,40 @@ def parse_order(text: str, path: Path | None = None) -> WorkOrder:
         proposed_by=_text(meta, "proposed_by"), proposed_in=meta.get("proposed_in"),
         created=_text(meta, "created"), updated=_text(meta, "updated"),
         decided_by=meta.get("decided_by"), decided_at=meta.get("decided_at"),
-        decline_reason=meta.get("decline_reason"), approved_digest=meta.get("approved_digest"), report=_text(meta, "report"), pr_url=meta.get("pr_url"),
+        decline_reason=meta.get("decline_reason"), approved_digest=meta.get("approved_digest"),
+        approved_agent=meta.get("approved_agent") if isinstance(meta.get("approved_agent"), dict) else None, report=_text(meta, "report"), pr_url=meta.get("pr_url"),
         extra={k: v for k, v in meta.items() if k not in known}, path=path,
     )
 
 
-def approval_digest(order: WorkOrder) -> str:
-    """sha256 over a canonical form of everything the human approves: what runs, where, and on what budget.
-    Stored in the order's header and, separately, in the hub's .state folder when the order is approved, so a
-    later edit to the file (a different command, folder or status) no longer matches. Tamper-evidence, not a
-    security boundary: a process that can write both files can forge both."""
+def agent_fingerprint(agent: AgentDef) -> str:
+    """sha256 over what an agent changes about a run: its name, model, instructions and default turn and time
+    limits (used when the order sets none). Taken from the parsed file, so reformatting it (header order, quoting,
+    trailing spaces, extra blank lines) doesn't change it. Not included: the description (never reaches the agent),
+    the default folder and branch (copied into the order before approval), and which file it came from (an
+    identical copy elsewhere runs the same way)."""
+    lines = [line.rstrip() for line in agent.instructions.strip().splitlines()]
+    instructions = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+    what = {"name": agent.name, "model": agent.model, "instructions": instructions,
+            "max_turns": agent.max_turns, "max_minutes": agent.max_minutes}
+    canonical = json.dumps(what, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def approval_digest(order: WorkOrder, agent_print: str | None = None) -> str:
+    """sha256 over a canonical form of everything the human approves: what runs, where, on what budget, and (since
+    approvals bind the agent) the agent's fingerprint. Stored in the order's header and, separately, in the hub's
+    .state folder when the order is approved, so a later edit to the file (a different command, folder or status)
+    or to the agent no longer matches. Without `agent_print` it is the older digest, which didn't bind the agent.
+    Tamper-evidence, not a security boundary: a process that can write both files can forge both."""
     what = {
         "id": order.id, "thread": order.thread, "goal": order.goal,
         "check": {"command": order.check.command, "description": order.check.description},
         "agent": order.agent, "repository": order.repository, "base_branch": order.base_branch,
         "files": list(order.files), "budget": {"turns": order.budget.turns, "minutes": order.budget.minutes},
     }
+    if agent_print is not None:
+        what["agent_fingerprint"] = agent_print
     canonical = json.dumps(what, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 

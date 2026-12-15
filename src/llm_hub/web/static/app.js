@@ -405,6 +405,7 @@ function runBanner(thread) {
 
 async function openThread(id, { replace = false } = {}) {
   if (replace) history.replaceState(null, "", `#/t/${id}`);
+  if (state.view !== "thread") state.workAgents = null;  // agents may have changed meanwhile
   state.view = "thread";
   try {
     state.current = await api(`/api/threads/${id}`);
@@ -670,17 +671,7 @@ function renderOrder(order, thread) {
 
   if (order.status === "proposed") {
     const draft = orderDraft(order);
-    const agentSelect = h("select", { onchange: (e) => { draft.agent = e.target.value; } });
-    const fillAgents = (agents) => {
-      const names = agents.map((a) => a.name);
-      if (!names.includes(draft.agent)) names.unshift(draft.agent);
-      agentSelect.replaceChildren(...names.map((name) => {
-        const agent = agents.find((a) => a.name === name);
-        return h("option", { value: name, selected: name === draft.agent }, agent ? `${name} (${nameOf(agent.model)}) · ${agent.description}` : name);
-      }));
-    };
-    fillAgents(state.workAgents || []);
-    if (!state.workAgents) loadWorkAgents().then(fillAgents);
+    const { select: agentSelect, line: agentLine } = orderAgentPicker(draft, order.agent_in_effect, order.agent_problem);
     const repo = h("input", { type: "text", value: draft.repository, placeholder: "/Users/you/code/project", oninput: (e) => { draft.repository = e.target.value; } });
     const branch = h("input", { type: "text", value: draft.base_branch, placeholder: "The folder's main branch", oninput: (e) => { draft.base_branch = e.target.value; } });
     const error = h("div", { class: "error-text", role: "alert" });
@@ -697,7 +688,7 @@ function renderOrder(order, thread) {
     });
     card.append(
       h("div", { class: "order-edit" },
-        h("label", { class: "field" }, h("span", {}, "Who does the work"), agentSelect),
+        h("label", { class: "field" }, h("span", {}, "Who does the work"), agentSelect, agentLine),
         h("label", { class: "field" }, h("span", {}, "In which folder"), repo),
         h("label", { class: "field" }, h("span", {}, "Starting from branch (optional)"), branch)),
       h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch. If the check passes, LLM Hub opens a pull request for you to merge."),
@@ -707,7 +698,8 @@ function renderOrder(order, thread) {
         h("button", { class: "btn primary", onclick: (e) => decide(e.currentTarget, "approve",
           { agent: draft.agent, repository: draft.repository.trim(), base_branch: draft.base_branch.trim() }, `${order.id} approved`) }, icon("check"), "Approve")));
   } else {
-    const lines = [h("span", {}, `${order.agent} · ${order.repository || "no folder"}${order.base_branch ? ` · from ${order.base_branch}` : ""}`)];
+    const approvedWith = order.approved_agent ? ` (${nameOf(order.approved_agent.model)}, ${order.approved_agent.source_label || order.approved_agent.source})` : "";
+    const lines = [h("span", {}, `${order.agent}${approvedWith} · ${order.repository || "no folder"}${order.base_branch ? ` · from ${order.base_branch}` : ""}`)];
     if (order.decided_by) lines.push(h("span", {}, `${order.status === "declined" ? "Declined" : "Approved"} by ${nameOf(order.decided_by)} ${when(order.decided_at)}`));
     if (order.decline_reason) lines.push(h("span", {}, `“${order.decline_reason}”`));
     if (order.pr_url) lines.push(h("a", { href: order.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Open the pull request"));
@@ -734,7 +726,30 @@ function renderOrder(order, thread) {
         error.textContent = err.message;
       }
     });
-    if (order.status === "approved" && !running) {
+    if (order.status === "approved" && !running && order.approval_problem) {
+      // Show why it can't run before Run is pressed, and approve again here when that fixes it.
+      card.append(h("div", { class: `banner ${order.approve_again ? "warn" : "bad"}` }, order.approval_problem));
+      if (order.approve_again) {
+        const draft = orderDraft(order);
+        const { select, line } = orderAgentPicker(draft, null, null);
+        card.append(
+          h("div", { class: "order-edit" }, h("label", { class: "field" }, h("span", {}, "Who does the work"), select, line)),
+          error,
+          h("div", { class: "order-actions" },
+            h("button", { class: "btn", onclick: () => openDecline(order, thread) }, "Decline"),
+            h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
+              try {
+                await api(`/api/orders/${order.id}/approve`, { method: "POST", body: { agent: draft.agent, expected_revision: order.revision } });
+                delete state.orderDrafts[order.id];
+                toast(`${order.id} approved again`);
+                await openThread(thread.id);
+              } catch (err) {
+                if (err.status === 409) { toast(err.message); await openThread(thread.id); return; }
+                error.textContent = err.message;
+              }
+            }) }, icon("check"), "Approve again")));
+      }
+    } else if (order.status === "approved" && !running) {
       card.append(
         h("p", { class: "small muted" }, "The agent works in a copy of the folder on a new branch, and can change files only there. Then LLM Hub runs the check itself and, if it passes, opens a pull request for you to merge."),
         error,
@@ -746,6 +761,34 @@ function renderOrder(order, thread) {
     }
   }
   return card;
+}
+
+// The agent picker on an order card, with a line saying which model runs it and where the agent comes from: that is
+// part of what you approve.
+function orderAgentPicker(draft, inEffect, problem) {
+  const line = h("small", { class: "order-agent-line muted" });
+  const describe = () => {
+    const agent = (state.workAgents || []).find((a) => a.name === draft.agent);
+    const info = agent || (inEffect && draft.agent === draft.initialAgent ? inEffect : null);
+    const where = { project: `this project's ${draft.agent} agent`, user: `your ${draft.agent} agent for all projects`,
+                    "built-in": `the built-in ${draft.agent} agent` };
+    line.textContent = info ? `Runs on ${nameOf(info.model)} · ${where[info.source] || `the ${draft.agent} agent`}` : problem || "";
+    line.classList.toggle("bad-text", !info && Boolean(problem));
+  };
+  draft.initialAgent ||= draft.agent;
+  const select = h("select", { onchange: (e) => { draft.agent = e.target.value; describe(); } });
+  const fill = (agents) => {
+    const names = agents.map((a) => a.name);
+    if (!names.includes(draft.agent)) names.unshift(draft.agent);
+    select.replaceChildren(...names.map((name) => {
+      const agent = agents.find((a) => a.name === name);
+      return h("option", { value: name, selected: name === draft.agent }, agent ? `${name} (${nameOf(agent.model)}) · ${agent.description}` : name);
+    }));
+    describe();
+  };
+  fill(state.workAgents || []);
+  if (!state.workAgents) loadWorkAgents().then(fill);
+  return { select, line };
 }
 
 function checkNote(thread) {
@@ -1404,11 +1447,16 @@ function confirmSwitch(fn) {
 }
 
 async function saveAgent(target) {
+  state.workAgents = null;  // order cards read the agents again
   const ed = state.agentEditor;
   const { instructions, ...fields } = ed.form;
   const file = ed.file;
-  if (file?.source === "built-in" && !confirm(`This saves your own copy of the built-in agent for ${AGENT_PLACES[target]}. It replaces the built-in one until you delete it.`)) return;
-  if (file?.source === "project" && target === "user" && !confirm("This moves the agent from this project to all your projects: its file leaves this project's folder.")) return;
+  const approved = ed.detail?.usage?.approved || 0;
+  const rebinds = file && approved && agentRunChanges(file, ed.form, target);
+  const needAgain = rebinds ? ` ${approved} approved work order${approved === 1 ? " uses" : "s use"} this agent and will need approval again before ${approved === 1 ? "it runs" : "they run"}.` : "";
+  if (file?.source === "built-in" && !confirm(`This saves your own copy of the built-in agent for ${AGENT_PLACES[target]}. It replaces the built-in one until you delete it.${needAgain}`)) return;
+  else if (file?.source === "project" && target === "user" && !confirm(`This moves the agent from this project to all your projects: its file leaves this project's folder.${needAgain}`)) return;
+  else if (needAgain && file?.source === target && !confirm(`Save ${ed.selected.name}?${needAgain}`)) return;
   try {
     const detail = file
       ? await api(`/api/agents/${encodeURIComponent(ed.selected.name)}`, { method: "POST",
@@ -1426,7 +1474,22 @@ async function saveAgent(target) {
   }
 }
 
+// Whether saving this form changes how orders using the agent run (what an approval is bound to: name, model,
+// instructions and limits, ignoring trailing spaces and extra blank lines), for the agent in effect.
+function agentRunChanges(file, form, target) {
+  const tidy = (t) => String(t || "").trim().split("\n").map((l) => l.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n");
+  const num = (v) => (v === undefined || v === null || String(v).trim() === "" ? "" : String(Number(v)));
+  const before = file.fields || {};
+  const differs = form.name !== before.name || form.model !== before.model || tidy(form.instructions) !== tidy(file.instructions)
+    || num(form.max_turns) !== num(before.max_turns) || num(form.max_minutes) !== num(before.max_minutes);
+  if (!differs) return false;
+  const rank = { project: 0, user: 1, "built-in": 2 };
+  const inEffect = (state.agentEditor.detail?.files || []).find((f) => f.in_effect);
+  return file.in_effect || (inEffect ? rank[target] <= rank[inEffect.source] : true);
+}
+
 function deleteAgent() {
+  state.workAgents = null;
   const ed = state.agentEditor;
   const { name, source } = ed.selected;
   const open = ed.detail?.open_orders || 0;
@@ -1437,6 +1500,8 @@ function deleteAgent() {
   if (open) lines.push(h("div", { class: "banner warn" }, `${open} open work order${open === 1 ? " uses" : "s use"} ${name}. ` +
     (fallback ? `${they}'ll get ${other} instead.` : `${they} can't run until you choose another agent, or make this one again.`)));
   if (fallback && !open) lines.push(h("p", {}, `${other.charAt(0).toUpperCase() + other.slice(1)} takes over again.`));
+  const approved = ed.detail?.usage?.approved || 0;
+  if (approved && ed.file?.in_effect) lines.push(h("p", {}, `${approved} approved work order${approved === 1 ? " uses" : "s use"} this agent and will need approval again before ${approved === 1 ? "it runs" : "they run"}.`));
   const error = h("div", { class: "error-text", role: "alert" });
   dialog(`Delete ${name}?`, `This deletes its file for ${AGENT_PLACES[source]}. You can't undo it here.`,
     h("div", {}, lines, error),

@@ -333,3 +333,8 @@ textarea.mono { font-family: var(--mono); font-size: 13px; width: 100%; }
   .agents-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }
   .agent-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- which agent an order runs with ---------- */
+.order-agent-line { display: block; font-size: 12px; margin-top: 4px; }
+.order-agent-line.bad-text { color: var(--bad); }
+.order-card .banner { margin: 8px 0; }

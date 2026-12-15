@@ -163,7 +163,7 @@ def test_approve_with_changes_and_cas(hub, tmp_path):
     assert approved.status == "approved" and approved.decided_by == "human" and approved.decided_at
     assert approved.agent == "backend-fixer" and approved.repository.endswith("services/api")
     assert approved.base_branch == "develop" and approved.revision == 2
-    with pytest.raises(HubError, match="approved; it can't become approved"):
+    with pytest.raises(HubError, match="already approved, and its agent hasn't changed"):
         hub.approve_order(order.id, "human")
 
 
@@ -252,7 +252,11 @@ def approved(hub):
 
 def test_verify_approved_passes_for_an_untouched_order(hub):
     order = approved(hub)
-    assert order.approved_digest == orders.approval_digest(order) and order.approved_digest.startswith("sha256:")
+    agent_print = orders.agent_fingerprint(orders.get_agent(hub.root, "default"))
+    assert order.approved_agent == {"model": "claude", "source": "built-in", "source_label": "built-in",
+                                    "fingerprint": agent_print}
+    assert order.approved_digest == orders.approval_digest(order, agent_print)
+    assert order.approved_digest.startswith("sha256:") and order.approved_digest != orders.approval_digest(order)
     kept = json.loads((hub.state_dir / "approvals" / "W-0001.json").read_text())
     assert kept["digest"] == order.approved_digest and kept["approved_by"] == "human"
     assert hub.verify_approved("1").id == "W-0001"
@@ -268,7 +272,7 @@ def test_tampered_command_is_caught(hub):
     with pytest.raises(HubError, match="changed after it was approved"):
         hub.verify_approved("1")
     # Rewriting the header's own digest doesn't help: the hub's copy in .state still disagrees.
-    forged = orders.approval_digest(hub.order("1"))
+    forged = orders.approval_digest(hub.order("1"), order.approved_agent["fingerprint"])
     order.path.write_text(text.replace(order.approved_digest, forged))
     with pytest.raises(HubError, match="changed after it was approved"):
         hub.verify_approved("1")
@@ -304,3 +308,135 @@ def test_approve_needs_a_git_checkout_and_an_existing_branch(hub, tmp_path):
         hub.approve_order(order.id, "human", base_branch="release")
     assert hub.order(order.id).status == "proposed"
     assert hub.approve_order(order.id, "human", base_branch="develop").status == "approved"
+
+
+# ---------- approval binds the agent in effect ----------
+
+BUILTIN = (orders.builtin_agents_dir() / "default.md").read_text()
+
+
+def write_default(hub, text):
+    folder = orders.project_agents_dir(hub.root)
+    folder.mkdir(exist_ok=True)
+    (folder / "default.md").write_text(text)
+    return folder / "default.md"
+
+
+def changed(hub):
+    with pytest.raises(HubError, match="The default agent changed since you approved this order. Approve it again"):
+        hub.verify_approved("1")
+    problem, again = hub.approval_problem(hub.order("1"))
+    assert "default agent changed" in problem and again
+
+
+def test_editing_the_agents_instructions_needs_approval_again(hub):
+    write_default(hub, BUILTIN)
+    approved(hub)
+    write_default(hub, BUILTIN.replace("Never put secrets", "Always put secrets"))
+    changed(hub)
+
+
+def test_changing_the_agents_model_needs_approval_again(hub):
+    write_default(hub, BUILTIN)
+    approved(hub)
+    write_default(hub, BUILTIN.replace("model: claude", "model: gpt"))
+    changed(hub)
+
+
+def test_a_copy_that_takes_over_needs_approval_again(hub):
+    approved(hub)  # with the built-in default
+    write_default(hub, BUILTIN.replace("max_turns: 40", "max_turns: 5"))
+    changed(hub)
+
+
+def test_deleting_the_copy_in_effect_needs_approval_again(hub):
+    write_default(hub, BUILTIN + "\nAlso: keep commits small.\n")
+    approved(hub)
+    (orders.project_agents_dir(hub.root) / "default.md").unlink()  # the built-in one takes over
+    changed(hub)
+
+
+def test_deleting_the_only_agent_says_so(hub):
+    write_agent(orders.project_agents_dir(hub.root), AGENT)
+    order, _, _ = propose(hub, agent="backend-fixer")
+    hub.approve_order(order.id, "human")
+    (orders.project_agents_dir(hub.root) / "backend-fixer.md").unlink()
+    with pytest.raises(HubError, match="The backend-fixer agent can't be used now"):
+        hub.verify_approved("1")
+
+
+def test_reformatting_the_agent_file_keeps_the_approval(hub):
+    write_default(hub, BUILTIN)
+    approved(hub)
+    head, body = BUILTIN.split("---\n", 2)[1:]
+    meta = dict(line.split(": ", 1) for line in head.strip().splitlines())
+    reordered = "".join(f"{k}: {meta[k]}\n" for k in reversed(list(meta)))
+    spaced = "\n\n\n".join(line + "   " for line in body.strip().split("\n\n")) + "\n\n\n"
+    write_default(hub, f"---\n{reordered}---\n\n\n{spaced}")
+    assert hub.verify_approved("1").id == "W-0001"
+    # The description and the default folder don't change what runs either.
+    write_default(hub, BUILTIN.replace("description: General", "description: A general"))
+    assert hub.verify_approved("1").id == "W-0001"
+
+
+def test_an_approval_from_before_agents_were_bound_needs_approval_again(hub):
+    order = approved(hub)
+    # What an older LLM Hub wrote: a digest without the agent, and no agent in either record.
+    legacy = orders.approval_digest(order)
+    text = order.path.read_text().replace(order.approved_digest, legacy)
+    text = text.split("approved_agent:")[0] + text.split("approved_agent:")[1].split("\n", 5)[-1]
+    order.path.write_text(text)
+    (hub.state_dir / "approvals" / "W-0001.json").write_text(json.dumps({"id": "W-0001", "digest": legacy}))
+    assert hub.order("1").approved_agent is None
+    with pytest.raises(HubError, match="approved before LLM Hub checked which agent runs it"):
+        hub.verify_approved("1")
+    again = hub.approve_order("1", "human")
+    assert again.approved_agent["fingerprint"] and hub.verify_approved("1").id == "W-0001"
+
+
+def test_a_tampered_legacy_approval_is_not_reapprovable(hub):
+    order = approved(hub)
+    legacy = orders.approval_digest(order)
+    (hub.state_dir / "approvals" / "W-0001.json").write_text(json.dumps({"id": "W-0001", "digest": legacy}))
+    order.path.write_text(order.path.read_text().replace(order.approved_digest, legacy)
+                          .replace("command: uv run pytest -q tests/test_retry.py", "command: 'true'"))
+    with pytest.raises(HubError, match="changed after it was approved"):
+        hub.approve_order("1", "human")
+
+
+def test_approving_again_only_fixes_the_agent(hub, tmp_path):
+    write_default(hub, BUILTIN)
+    approved(hub)
+    with pytest.raises(HubError, match="already approved, and its agent hasn't changed"):
+        hub.approve_order("1", "human")
+    write_default(hub, BUILTIN.replace("model: claude", "model: gpt"))
+    with pytest.raises(HubError, match="can only choose its agent"):
+        hub.approve_order("1", "human", base_branch="develop")
+    for who in ("claude", "gpt"):
+        with pytest.raises(HubError, match="Only the human"):
+            hub.approve_order("1", who)
+    again = hub.approve_order("1", "human")
+    assert again.status == "approved" and again.approved_agent["model"] == "gpt"
+    assert hub.verify_approved_agent("1")[1].model == "gpt"
+    # A changed order (not its agent) still can't be approved again.
+    again.path.write_text(again.path.read_text().replace("goal: Stop infinite retries.", "goal: Do anything."))
+    with pytest.raises(HubError, match="changed after it was approved"):
+        hub.approve_order("1", "human")
+
+
+def test_cli_shows_and_fixes_a_changed_agent(hub, capsys):
+    from llm_hub.cli import main
+
+    write_default(hub, BUILTIN)
+    approved(hub)
+    root = ["--root", str(hub.root)]
+    main([*root, "order", "show", "1"])
+    assert "agent:      default (claude, this project)" in capsys.readouterr().out
+    write_default(hub, BUILTIN.replace("model: claude", "model: gpt"))
+    main([*root, "order", "list", "--status", "approved"])
+    assert "needs approval again" in capsys.readouterr().out
+    main([*root, "order", "show", "1"])
+    assert "can't run:  The default agent changed since you approved this order" in capsys.readouterr().out
+    main([*root, "order", "approve", "1"])
+    assert "with the default agent (gpt, this project) as it is now" in capsys.readouterr().out
+    assert hub.verify_approved("1")

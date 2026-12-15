@@ -49,7 +49,7 @@ In the LLM Hub app, **Agents** in the top bar lists every agent, where it comes 
 
 Only the human edits agents: the hub's MCP server has no tool that writes them, in chats or in runs.
 
-An approved order records the agent's name. If the agent's instructions or model change after approval, the run uses the agent as it is when the run starts; the approval check doesn't catch that change.
+An approved order runs only with the agent it was approved with. If you change that agent's model, instructions or limits, or another copy of it takes over, approved orders that use it need approval again. The editor tells you before you save or delete. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved).
 
 ## The work order record
 
@@ -68,7 +68,8 @@ Each order is one file, `<project>/llm-hub/orders/W-0001-<title>.md`, written on
 | `files` | Paths or patterns in scope. Empty means not limited. |
 | `notes_loaded` | Memory notes the run loaded. Empty for now. |
 | `decided_by`, `decided_at`, `decline_reason` | Who approved or declined the order, when, and why it was declined. Always the human. |
-| `approved_digest` | A fingerprint of what you approved. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved). |
+| `approved_digest` | A fingerprint of what you approved, including the agent. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved). |
+| `approved_agent` | The agent the order was approved with: its model, where it came from, and its fingerprint. |
 | `report`, `pr_url` | The run report, and the pull request LLM Hub opened. Filled in when the order runs. |
 | `run`, `review` | Where the run worked (branch, base commit, worktree, model, start time), and which model reviewed the change in which post. Written by the hub when the order runs. |
 | `created`, `updated` | Timestamps. |
@@ -89,9 +90,19 @@ proposed ─► approved ─► running ─► passed ─► pr_opened
 
 ### Approval is bound to what you approved
 
-When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the agent, the folder, the branch, the files and the budget. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
+When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the folder, the branch, the files, the budget, and the agent in effect at that moment: its name, which model runs it, its instructions and its turn and time limits. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
 
 Before anything runs, the hub checks that both copies match the order as it is then. If someone or something edited the order file after you approved it, for example changed the check command or set its status to approved by hand, the order doesn't run and you're asked to approve a fresh proposal.
+
+The hub also checks the agent. The order's card shows which model will run it and where its agent comes from (this project, all projects or built-in), because that's part of what you approve. If the agent changed after you approved the order, the card says so before you select **Run**: "The default agent changed since you approved this order." Select **Approve again** to run it with the agent as it is now, or with another agent (in Terminal: `llm-hub order approve <order>`). Approving again can only change the agent; for a different folder or branch, decline the order and ask for a new proposal. The agent counts as changed when:
+
+- its model, instructions, or turn or time limits change;
+- another copy with the same name takes over (a project copy of an agent for all projects, or of the built-in one) and differs from it;
+- the copy in effect is deleted and a different one takes over, or none is left.
+
+Reformatting the agent's file (the order of the header lines, trailing spaces, extra blank lines) or changing its description or default folder doesn't count. The run uses the agent the hub checked, not one read again later.
+
+Orders approved before LLM Hub checked the agent (before 15 December 2026) need approval again before they run.
 
 This makes tampering visible; it isn't a lock. A program that can write anywhere in the hub folder could rewrite both copies.
 

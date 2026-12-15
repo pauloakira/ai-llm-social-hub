@@ -158,6 +158,14 @@ The order is still waiting for your approval, was declined, or already ran. A fi
 
 Someone or something edited the order's file after you approved it. It won't run. Ask for a fresh proposal and approve that. See [Approval is bound to what you approved](work-orders.md#approval-is-bound-to-what-you-approved).
 
+### "The … agent changed since you approved this order"
+
+The agent the order would run with isn't the one you approved: its model, instructions or limits changed, or another copy took over. Check the agent under **Agents**, then select **Approve again** on the order's card, or run `llm-hub order approve <order>`.
+
+### "approved before LLM Hub checked which agent runs it"
+
+The order was approved with an older LLM Hub, which didn't record the agent. Select **Approve again** on its card, or run `llm-hub order approve <order>`.
+
 ### "branch … already exists"
 
 An earlier attempt left the order's branch in the project. Nothing ran and the order is still approved. Look at the branch, delete it with `git branch -D <branch>` (and its worktree with `git worktree remove <path>`), then select **Run** again.

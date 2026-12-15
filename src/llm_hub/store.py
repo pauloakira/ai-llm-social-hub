@@ -691,7 +691,10 @@ class Hub:
     ):
         """The human approves a proposed order, optionally choosing another agent, repository or base branch first.
         Only the human can: neither the MCP server nor a run has a way to call this as anyone else."""
-        from .orders import approval_digest, check_git_repository, check_revision, check_transition, get_agent
+        from .orders import (
+            SOURCE_LABELS, agent_fingerprint, approval_digest, check_git_repository, check_revision, check_transition,
+            get_agent,
+        )
 
         if by != HUMAN:
             raise HubError("Only the human can approve a work order.")
@@ -701,7 +704,19 @@ class Hub:
         with self._lock():
             order = self.order(order_id)
             check_revision(order, expected_revision)
-            check_transition(order, "approved")
+            if order.status == "approved":
+                # Approving again is only for an order whose agent changed (or that was approved before approvals
+                # bound the agent); anything else about an approved order can't change.
+                _, problem, again = self._approval_state(order)
+                if problem is None:
+                    raise HubError(f"{order.id} is already approved, and its agent hasn't changed.")
+                if not again:
+                    raise HubError(problem)
+                if (repo and repo != order.repository) or (base_branch is not None and branch != order.base_branch):
+                    raise HubError(f"Approving {order.id} again can only choose its agent. To change its folder or "
+                                   f"branch, decline it and propose it again.")
+            else:
+                check_transition(order, "approved")
             if spec:
                 order.agent = spec.name
             if repo:
@@ -713,13 +728,17 @@ class Hub:
             if not Path(order.repository).is_dir():
                 raise HubError(f"There's no folder at {order.repository}. Choose another repository.")
             check_git_repository(order.repository, order.base_branch)
-            get_agent(self.root, order.agent)  # the agent must still exist
+            in_effect = get_agent(self.root, order.agent)  # the agent this order will run with
+            agent_print = agent_fingerprint(in_effect)
             ts = now()
             order.status, order.decided_by, order.decided_at = "approved", by, ts
-            order.approved_digest = approval_digest(order)
+            order.approved_agent = {"model": in_effect.model, "source": in_effect.source,
+                                    "source_label": SOURCE_LABELS[in_effect.source], "fingerprint": agent_print}
+            order.approved_digest = approval_digest(order, agent_print)
             self._save_order(order, ts)
             self._atomic_write(self._approval_path(order.id), json.dumps(
-                {"id": order.id, "digest": order.approved_digest, "approved_by": by, "approved_at": ts}, indent=2))
+                {"id": order.id, "digest": order.approved_digest, "agent_fingerprint": agent_print,
+                 "approved_by": by, "approved_at": ts}, indent=2))
         return order
 
     def _approval_path(self, order_id: str) -> Path:
@@ -729,28 +748,63 @@ class Hub:
         folder.mkdir(exist_ok=True)
         return folder / f"{normalize_order_id(order_id)}.json"
 
-    def verify_approved(self, order_id: str):
-        """The order, if it is approved (or running) and still exactly what the human approved: its digest in the
-        header and the hub's own copy in .state/approvals/ both match what the file says now. Call this before
-        running anything. Tamper-evidence only: it catches a hand- or agent-edited order file, not a process that
-        rewrites both copies."""
-        from .orders import approval_digest
+    def _approval_state(self, order):
+        """(agent in effect, problem, can approve again) for an approved order. No problem means the order and the
+        agent in effect are exactly what the human approved, and the agent returned is the one to run."""
+        from .orders import agent_fingerprint, approval_digest, get_agent
 
+        try:
+            kept = json.loads(self._approval_path(order.id).read_text())
+            if not isinstance(kept, dict):
+                kept = {}
+        except (OSError, ValueError):
+            kept = {}
+        changed = (f"{order.id} changed after it was approved (its goal, check, agent, folder, branch, files or "
+                   f"budget). Don't run it; approve it again from a fresh proposal.")
+        if not order.approved_digest or not kept.get("digest"):
+            return None, (f"{order.id} says it's approved, but the hub has no record of approving it. Don't run it; "
+                          f"approve it again from a fresh proposal."), False
+        approved_print = kept.get("agent_fingerprint")
+        if not approved_print:  # approved before approvals bound the agent
+            if not (order.approved_digest == kept["digest"] == approval_digest(order)):
+                return None, changed, False
+            return None, (f"{order.id} was approved before LLM Hub checked which agent runs it. Approve it again to "
+                          f"run it with the {order.agent} agent as it is now."), True
+        if not (order.approved_digest == kept["digest"] == approval_digest(order, approved_print)):
+            return None, changed, False
+        try:
+            agent = get_agent(self.root, order.agent)
+        except HubError as exc:
+            return None, (f"The {order.agent} agent can't be used now ({exc}) Approve {order.id} again with another "
+                          f"agent, or fix the agent."), True
+        if agent_fingerprint(agent) != approved_print:
+            return None, (f"The {order.agent} agent changed since you approved this order. Approve it again to run it "
+                          f"with the agent as it is now."), True
+        return agent, None, False
+
+    def verify_approved_agent(self, order_id: str):
+        """(order, agent) if the order is approved (or running) and both it and the agent in effect are still exactly
+        what the human approved: the digest in the header and the hub's own copy in .state/approvals/ match the order
+        and the agent's fingerprint. Run with the agent returned here, not one looked up again. Tamper-evidence
+        only: it catches an edited order file or agent, not a process that rewrites every copy."""
         order = self.order(order_id)
         if order.status not in ("approved", "running"):
             raise HubError(f"{order.id} is {order.status}, not approved.")
-        try:
-            kept = json.loads(self._approval_path(order.id).read_text()).get("digest")
-        except (OSError, ValueError, AttributeError):
-            kept = None
-        actual = approval_digest(order)
-        if not order.approved_digest or not kept:
-            raise HubError(f"{order.id} says it's approved, but the hub has no record of approving it. "
-                           f"Don't run it; approve it again from a fresh proposal.")
-        if not (order.approved_digest == kept == actual):
-            raise HubError(f"{order.id} changed after it was approved (its goal, check, agent, folder, branch, files "
-                           f"or budget). Don't run it; approve it again from a fresh proposal.")
-        return order
+        agent, problem, _ = self._approval_state(order)
+        if problem:
+            raise HubError(problem)
+        return order, agent
+
+    def verify_approved(self, order_id: str):
+        """The order, if verify_approved_agent passes."""
+        return self.verify_approved_agent(order_id)[0]
+
+    def approval_problem(self, order) -> tuple[str | None, bool]:
+        """For showing an approved order: (what's wrong, whether approving again fixes it), or (None, False)."""
+        if order.status != "approved":
+            return None, False
+        _, problem, again = self._approval_state(order)
+        return problem, again
 
     def decline_order(self, order_id: str, by: str, reason: str = "", *, expected_revision: int | None = None):
         """The human declines a proposed (or approved, not yet running) order."""

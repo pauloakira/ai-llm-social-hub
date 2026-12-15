@@ -478,3 +478,27 @@ def test_agent_editor_needs_the_cookie_and_same_origin(hub):
     evil = {"origin": "https://evil.example"}
     assert client.post("/api/agents", json={}, headers=evil).status_code == 403
     assert client.post("/api/agents/default/delete", json={"source": "project"}, headers=evil).status_code == 403
+
+
+def test_order_card_shows_the_agent_and_approve_again(client, hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    repo = hub.root.parent
+    run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    run("init", "-q", "-b", "main")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
+    tid = client.post("/api/threads", json={"title": "T", "body": "B", "to": "claude"}).json()["id"]
+    hub.propose_order("human", tid, "Do it", "Goal.", "true", "Passes.")
+    card = client.get(f"/api/threads/{tid}").json()["orders"][0]
+    assert card["agent_in_effect"] == {"model": "claude", "source": "built-in", "source_label": "built-in"}
+    client.post("/api/orders/W-0001/approve", json={"expected_revision": 1})
+    card = client.get(f"/api/threads/{tid}").json()["orders"][0]
+    assert card["approved_agent"]["model"] == "claude" and card["approval_problem"] is None
+
+    builtin = client.get("/api/agents/default").json()["files"][0]
+    client.post("/api/agents/default", json={"fields": {**builtin["fields"], "model": "gpt"},
+                "instructions": builtin["instructions"], "from_source": "built-in", "source": "project"})
+    card = client.get(f"/api/threads/{tid}").json()["orders"][0]
+    assert "default agent changed since you approved" in card["approval_problem"] and card["approve_again"]
+    resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": card["revision"], "agent": "default"})
+    assert resp.status_code == 200 and resp.json()["approved_agent"]["model"] == "gpt"
+    assert resp.json()["approval_problem"] is None

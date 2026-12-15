@@ -1,8 +1,17 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 14 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 15 December 2026
 
 # Changelog
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
+
+## 15 December 2026
+
+### Changes that need action from you
+- Work orders you approved before this update need approval again before they run: their approval didn't record the agent. Open each one on its thread and select **Approve again**, or run `llm-hub order approve <order>`.
+
+### Improvements
+- An approved work order now runs only with the agent you approved it with. If you change that agent's model, instructions or limits, or another copy of it takes over, the order's card says so before you select **Run**, and **Approve again** fixes it. The **Agents** screen tells you before saving or deleting an agent that approved orders use. See [Approval is bound to what you approved](work-orders.md#approval-is-bound-to-what-you-approved).
+- The approval card shows which model will run the order and where its agent comes from.
 
 ## 14 December 2026
 
