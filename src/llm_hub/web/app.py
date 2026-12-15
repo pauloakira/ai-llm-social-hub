@@ -32,7 +32,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from .. import handoff, runner
+from .. import execute, handoff, runner
 from ..orders import load_agents
 from ..store import HUMAN, NOBODY, POST_TYPES, Hub, HubError, Post, Thread
 
@@ -62,6 +62,8 @@ class AppConfig:
     setup: Callable[[], list[dict]] | None = None
     agents: Callable[[], dict] | None = None  # the runner's agents (checked before a run starts)
     start_run: Callable[[Path, str, int], None] | None = None  # start `llm-hub run` in the background
+    start_order: Callable[[Path, str], None] | None = None  # start `llm-hub order run` in the background
+    order_drivers: Callable[[], dict] | None = None  # the drivers a work order runs with (checked before it starts)
     poll_interval: float = 1.0
     max_events: int | None = None  # end the event stream after this many changes (tests)
     idle_timeout: float | None = None  # seconds without requests or open pages before `on_idle` runs
@@ -131,10 +133,14 @@ def _thread_full(hub: Hub, thread: Thread, first_unread: str | None) -> dict:
 
 def _order(order) -> dict:
     meta = order.to_meta()
-    return {key: meta[key] for key in (
+    data = {key: meta[key] for key in (
         "id", "title", "status", "revision", "thread", "proposed_by", "proposed_in", "agent", "repository",
         "base_branch", "budget", "goal", "check", "files", "notes_loaded", "decided_by", "decided_at",
         "decline_reason", "report", "pr_url", "created", "updated")}
+    run = execute.load_state(order.path.parent.parent, order.id) if order.path else None
+    data["run"] = {"status": run.status, "phase": run.phase, "turns": run.turns, "reason": run.reason,
+                   "branch": run.branch, "worktree": run.worktree, "updated": run.updated} if run else None
+    return data
 
 
 def _error(message: str, status: int = 400, **extra) -> JSONResponse:
@@ -353,6 +359,28 @@ def create_app(config: AppConfig) -> Starlette:
                                       expected_revision=data.get("expected_revision"))
         return JSONResponse(_order(order))
 
+    async def run_order(request: Request) -> Response:
+        if not config.start_order:
+            return _error("Running work orders isn't available here.", 501)
+        current = hub()
+        oid = current.order(request.path_params["oid"]).id
+        data = await body_of(request)
+        if conflict := order_conflict(current, oid, data.get("expected_revision")):
+            return conflict
+
+        def start() -> None:
+            with start_lock:  # one start at a time; the run's own lock refuses a second run of the order
+                execute.preflight(current.root, oid, config.order_drivers() if config.order_drivers else None)
+                config.start_order(current.root, oid)
+
+        await run_in_threadpool(start)
+        return JSONResponse({"started": oid}, status_code=202)
+
+    async def stop_order(request: Request) -> Response:
+        current = hub()
+        oid = current.order(request.path_params["oid"]).id
+        return JSONResponse({"stopping": execute.stop(current.root, oid)})
+
     async def resolve(request: Request) -> Response:
         current = hub()
         tid = request.path_params["tid"]
@@ -439,6 +467,7 @@ def create_app(config: AppConfig) -> Starlette:
         try:
             root = config.resolve()
             files = [*(Path(root) / "threads").glob("T-*.md"), *runner.runs_dir(Path(root)).glob("T-*.json"),
+                     *execute.runs_dir(Path(root)).glob("W-*.json"),
                      *(Path(root) / "orders").glob("W-*.md")]
             return (str(root), tuple(sorted((p.name, p.stat().st_mtime_ns) for p in files)))
         except (HubError, OSError):
@@ -536,6 +565,8 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/agents", api(list_agents)),
         Route("/api/orders/{oid}/approve", api(approve_order), methods=["POST"]),
         Route("/api/orders/{oid}/decline", api(decline_order), methods=["POST"]),
+        Route("/api/orders/{oid}/run", api(run_order), methods=["POST"]),
+        Route("/api/orders/{oid}/stop", api(stop_order), methods=["POST"]),
         Route("/api/events", api(events)),
         Route("/api/health", api(health)),
         Route("/api/setup", api(run_setup), methods=["POST"]),

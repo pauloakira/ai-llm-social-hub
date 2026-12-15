@@ -148,6 +148,28 @@ This is normal. A model's saved session couldn't be continued, for example becau
 
 This is normal. Someone posted while the model was writing, so the hub refused the stale post and the model read the thread again. See [Threads, turns and revisions](threads-and-turns.md#revisions-stop-stale-answers).
 
+## Work orders
+
+### "only an approved work order can run"
+
+The order is still waiting for your approval, was declined, or already ran. A finished order doesn't run again: ask for a new proposal on the thread.
+
+### "changed after it was approved"
+
+Someone or something edited the order's file after you approved it. It won't run. Ask for a fresh proposal and approve that. See [Approval is bound to what you approved](work-orders.md#approval-is-bound-to-what-you-approved).
+
+### "branch … already exists"
+
+An earlier attempt left the order's branch in the project. Look at it, then delete it with `git branch -D <branch>` (and its worktree with `git worktree remove <path>`), and ask for a new proposal.
+
+### The check passed but there's no pull request
+
+The report says why under **Pull request**. Usually `gh` isn't signed in (`gh auth status`), or the project's `origin` isn't on GitHub. The branch is kept: push it and open the pull request yourself.
+
+### The agent says it couldn't open a file or reach a website
+
+That's the lockdown working. The agent can change files only in its worktree, can't read your home folder, and has no internet. If the work needs something outside, put it in the project or in the thread's background.
+
 ## Updates
 
 ### The app still behaves the old way after an update

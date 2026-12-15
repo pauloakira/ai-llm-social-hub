@@ -601,6 +601,28 @@ def review(driver: ExecDriver, order: WorkOrder, diff: str, result: Result, log)
     return driver.review_text(proc.stdout) or None
 
 
+def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | None = None):
+    """Everything that must hold before an order runs; raises HubError with what to do. Returns
+    (hub, order, agent, driver, drivers)."""
+    hub = Hub(hub_root)
+    order = hub.order(order_id)
+    if order.status != "approved":
+        raise HubError(f"{order.id} is {order.status}; only an approved work order can run.")
+    order = hub.verify_approved(order.id)  # still exactly what the human approved
+    drivers = drivers or default_drivers()
+    spec = get_agent(hub.root, order.agent)
+    driver = drivers.get(spec.model)
+    if driver is None or not driver.exe:
+        raise HubError(f"The {spec.model} CLI isn't installed, so the {spec.name} agent can't run.")
+    if problem := driver.login_problem():
+        raise HubError(problem)
+    if not order.repository or not Path(order.repository).is_dir():
+        raise HubError(f"{order.id} has no repository folder to work in ({order.repository}).")
+    if runner_pid(hub.root, order.id) is not None:
+        raise HubError(f"{order.id} is already running.")
+    return hub, order, spec, driver, drivers
+
+
 def run_order(
     hub_root: Path,
     order_id: str,
@@ -611,24 +633,11 @@ def run_order(
     reviewer: bool = True,
     on_change: Callable[[OrderRun], None] | None = None,
 ) -> OrderRun:
-    """Run an approved work order to the end. Refuses any other status."""
-    hub = Hub(hub_root)
-    order = hub.order(order_id)
-    oid = order.id
-    if order.status != "approved":
-        raise HubError(f"{oid} is {order.status}; only an approved work order can run.")
-    drivers = drivers or default_drivers()
-    spec = get_agent(hub.root, order.agent)
-    driver = drivers.get(spec.model)
-    if driver is None or not driver.exe:
-        raise HubError(f"The {spec.model} CLI isn't installed, so the {spec.name} agent can't run.")
-    if problem := driver.login_problem():
-        raise HubError(problem)
-    if not order.repository or not Path(order.repository).is_dir():
-        raise HubError(f"{oid} has no repository folder to work in ({order.repository}).")
-    lock = take_lock(hub.root, oid)
+    """Run an approved work order to the end. Refuses any other status, or an order changed since approval."""
+    hub, order, spec, driver, drivers = preflight(hub_root, order_id, drivers)
+    lock = take_lock(hub.root, order.id)
     if lock is None:
-        raise HubError(f"{oid} is already running.")
+        raise HubError(f"{order.id} is already running.")
     try:
         return _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change)
     finally:

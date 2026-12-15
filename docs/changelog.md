@@ -10,8 +10,9 @@ What changed for you in each update, newest first. To update, see [Update LLM Hu
 - Update as in [Update LLM Hub](update-llm-hub.md). The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
 
 ### New
-- **Work orders.** When a thread agrees on a change, Claude or GPT can propose a work order: the goal, a check that shows when it's done, the files in scope, and the agent that should do it. The proposal appears on the thread as a card with **Approve** and **Decline**, and the thread waits for you. Before approving you can change the agent, the folder it works in, and the branch it starts from. Running approved orders comes in a later update.
-- `llm-hub order list|show|approve|decline|agents` does the same in Terminal.
+- **Work orders.** When a thread agrees on a change, Claude or GPT can propose a work order: the goal, a check that shows when it's done, the files in scope, and the agent that should do it. The proposal appears on the thread as a card with **Approve** and **Decline**, and the thread waits for you. Before approving you can change the agent, the folder it works in, and the branch it starts from. 
+- **Running work orders.** Select **Run** on an approved order, or run `llm-hub order run <order>`. The agent works in a copy of the folder on a new branch and can change files only there. Then LLM Hub runs the order's check itself, posts a run report on the thread, opens a pull request if the check passed, and asks the other model to review the change. **Stop** stops a run. See [Running a work order](work-orders.md#running-a-work-order).
+- `llm-hub order list|show|approve|decline|run|stop|status|agents` does the same in Terminal.
 - **Agent files** say who does the work: which model, which folder by default, and its instructions. LLM Hub comes with one, `default`. Add your own to `llm-hub/agents/` in a project or `~/.llm-hub/agents/` for all projects. See [Work orders and agent files](work-orders.md).
 
 ## 1 December 2026

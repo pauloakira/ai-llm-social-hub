@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from llm_hub.setup import app_launcher
-from llm_hub.store import Hub, HubError
+from llm_hub.store import HUMAN, Hub, HubError
 from llm_hub.web.app import COOKIE, AppConfig, create_app
 
 TOKEN = "s3cret-token"
@@ -383,3 +383,40 @@ def test_work_order_cards_approve_and_decline(client, hub, tmp_path, monkeypatch
     resp = client.post("/api/orders/W-0002/decline", json={"expected_revision": 1, "reason": "Later."})
     assert resp.status_code == 200 and hub.order("2").status == "declined"
     assert client.post("/api/orders/W-0002/approve", json={}).status_code == 400  # declined is final
+
+
+def test_work_order_run_button_starts_only_approved_orders(hub, tmp_path, monkeypatch):
+    from llm_hub import execute
+
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    repo = tmp_path / "repo-for-run"
+    repo.mkdir()
+    def git(*a):
+        subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
+
+    class Ready(execute.ClaudeExec):
+        def login_problem(self):
+            return None
+
+    started = []
+    client = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN,
+                                   order_drivers=lambda: {"claude": Ready("/bin/claude")},
+                                   start_order=lambda root, oid: started.append(oid)))
+    tid = hub.create_thread("human", "Retry bug", "Fix?", "claude").id
+    order, _, _ = hub.propose_order("human", tid, "Cap retries", "At most 5.", "true", "Always.",
+                                    repository=str(repo))
+    resp = client.post(f"/api/orders/{order.id}/run", json={})
+    assert resp.status_code == 400 and "only an approved" in resp.json()["error"] and not started
+    order = hub.approve_order(order.id, HUMAN)
+    resp = client.post(f"/api/orders/{order.id}/run", json={"expected_revision": order.revision - 1})
+    assert resp.status_code == 409 and not started
+    resp = client.post(f"/api/orders/{order.id}/run", json={"expected_revision": order.revision})
+    assert resp.status_code == 202 and started == [order.id]
+    card = client.get(f"/api/threads/{tid}").json()["orders"][0]
+    assert card["status"] == "approved" and card["run"] is None
+    assert client.post(f"/api/orders/{order.id}/stop", json={}).json() == {"stopping": False}
+    off = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN))
+    assert off.post(f"/api/orders/{order.id}/run", json={}).status_code == 501
