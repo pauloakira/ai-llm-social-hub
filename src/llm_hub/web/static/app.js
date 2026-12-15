@@ -124,7 +124,8 @@ const state = {
   threads: [],
   query: "",
   current: null,        // the open thread (full)
-  view: "thread",       // thread | health
+  view: "thread",       // thread | health | agents
+  agentEditor: null,    // the Agents screen: { rows, selected: {name, source} | null, detail, form, dirty }
   drafts: {},           // thread id -> { body, handTo, type, re }
   contextOpen: {},      // thread id -> whether its background is expanded
   workAgents: null,     // the agents a work order can use (loaded when first needed)
@@ -163,7 +164,10 @@ async function boot() {
 function route() {
   const hash = location.hash || "";
   const match = hash.match(/^#\/t\/(T-\d+)/i);
+  if (!leaveAgents(hash)) return;
   if (hash === "#/health") return showHealth();
+  const agentMatch = hash.match(/^#\/agents(?:\/([a-z0-9-]+))?$/);
+  if (agentMatch) return showAgents(agentMatch[1]);
   if (hash === "#/new") { history.replaceState(null, "", "#/"); return openNewThread(); }
   if (match) return openThread(match[1].toUpperCase());
   const first = state.threads.find((t) => t.status === "open" && t.awaiting === "human") || state.threads[0];
@@ -236,6 +240,7 @@ function renderShell() {
       h("span", { class: "spacer" }),
       h("span", { id: "conn", class: "conn hidden" }, "Reconnecting…"),
       h("button", { id: "health-chip", class: "chip link", onclick: () => { location.hash = "#/health"; } }, "Checking apps…"),
+      h("button", { class: "btn ghost small", id: "agents-nav", onclick: () => { location.hash = "#/agents"; } }, "Agents"),
       h("button", { class: "btn ghost small", title: "Setup and health", "aria-label": "Setup and health", onclick: () => { location.hash = "#/health"; } }, icon("gear")),
     ),
     h("div", { class: "body", id: "body" },
@@ -1148,3 +1153,256 @@ function setConnected(ok) {
 setInterval(() => { if (state.view === "thread" && state.hub) renderList(); }, 60000);
 
 boot();
+
+
+// ---------- agents (the agent editor; only the human writes agent files, never the models) ----------
+
+const AGENT_PLACES = { project: "this project", user: "all projects", "built-in": "built-in" };
+const AGENT_ERROR_FIELDS = [
+  [/^(Name|There's already an agent)/, "name"], [/^Add a one-line description/, "description"],
+  [/^Model/, "model"], [/^Max turns/, "max_turns"], [/^Max minutes/, "max_minutes"],
+  [/instructions/i, "instructions"],
+];
+
+window.addEventListener("beforeunload", (e) => {
+  if (state.view === "agents" && state.agentEditor?.dirty) { e.preventDefault(); e.returnValue = ""; }
+});
+
+// Asked before leaving the Agents screen or switching agents with unsaved changes. False keeps you where you are.
+function leaveAgents(hash) {
+  const ed = state.agentEditor;
+  if (state.view !== "agents" || !ed?.dirty) return true;
+  const target = (hash.match(/^#\/agents\/([a-z0-9-]+)$/) || [])[1];
+  if (hash.startsWith("#/agents") && (target === undefined ? hash === "#/agents" && !ed.selected : target === ed.selected?.name)) return true;
+  if (confirm("You have unsaved changes to this agent. Leave without saving?")) { ed.dirty = false; return true; }
+  history.replaceState(null, "", ed.selected ? `#/agents/${ed.selected.name}` : "#/agents");
+  return false;
+}
+
+async function showAgents(name) {
+  state.view = "agents";
+  state.current = null;
+  renderList();
+  state.agentEditor ||= { rows: [], selected: null, detail: null, form: null, dirty: false };
+  await loadAgentRows();
+  const ed = state.agentEditor;
+  if (ed.dirty && ed.selected === null && !name) return renderAgents();  // a new agent being written
+  if (!name) name = ed.selected?.name || ed.rows[0]?.name;
+  if (name) await selectAgent(name, ed.selected?.name === name ? ed.selected.source : undefined);
+  else renderAgents();
+}
+
+async function loadAgentRows() {
+  try { state.agentEditor.rows = (await api("/api/agents")).rows; } catch (err) { toast(err.message, "bad"); }
+}
+
+async function selectAgent(name, source) {
+  const ed = state.agentEditor;
+  let detail;
+  try { detail = await api(`/api/agents/${encodeURIComponent(name)}`); } catch (err) {
+    toast(err.message, "bad");
+    ed.selected = null; ed.detail = null; ed.form = null;
+    return renderAgents();
+  }
+  const file = detail.files.find((f) => f.source === source) || detail.files.find((f) => f.in_effect) || detail.files[0];
+  ed.selected = { name, source: file.source };
+  ed.detail = detail;
+  ed.form = agentForm(file.fields, file.instructions);
+  ed.file = file;
+  ed.dirty = false;
+  ed.errors = {};
+  if (location.hash !== `#/agents/${name}`) history.replaceState(null, "", `#/agents/${name}`);
+  renderAgents();
+}
+
+function agentForm(fields = {}, instructions = "") {
+  const text = (v) => (v === undefined || v === null ? "" : String(v));
+  return { name: text(fields.name), description: text(fields.description), model: text(fields.model) || "claude",
+           repository: text(fields.repository), base_branch: text(fields.base_branch),
+           max_turns: text(fields.max_turns), max_minutes: text(fields.max_minutes), instructions: text(instructions) };
+}
+
+function newAgent(copyFrom) {
+  if (!leaveAgents("#/agents/new")) return;
+  const ed = state.agentEditor;
+  const start = () => {
+    ed.selected = null; ed.detail = null; ed.file = null; ed.errors = {};
+    ed.dirty = Boolean(copyFrom);
+    history.replaceState(null, "", "#/agents");
+    renderAgents();
+    document.getElementById("agent-name")?.focus();
+  };
+  if (!copyFrom) { ed.form = agentForm(); return start(); }
+  api("/api/agents/default").then((detail) => {
+    const file = detail.files.find((f) => f.in_effect) || detail.files[0];
+    ed.form = agentForm({ ...file.fields, name: "" }, file.instructions);
+    start();
+  }).catch((err) => toast(err.message, "bad"));
+}
+
+function renderAgents() {
+  const main = document.getElementById("main");
+  const ed = state.agentEditor;
+  if (!main || state.view !== "agents" || !ed) return;
+  const rows = ed.rows.map((row) => h("button", {
+    class: `item agent-row${row.problem ? " broken" : ""}`, "aria-current": ed.selected?.name === row.name ? "true" : "false",
+    onclick: () => { if (ed.selected?.name !== row.name) location.hash = `#/agents/${row.name}`; },
+  },
+    h("div", { class: "title" }, h("span", {}, row.name),
+      row.model ? h("span", { class: `chip ${row.model === "gpt" ? "gpt" : row.model === "claude" ? "claude" : ""}` }, nameOf(row.model)) : null),
+    h("div", { class: "meta" }, row.label + (row.hidden.length ? ` · replaces ${row.hidden.map((s) => AGENT_PLACES[s]).join(" and ")}` : "")),
+    row.problem ? h("div", { class: "agent-problem" }, `${AGENT_PLACES[row.broken_source]} file can't be loaded: ${row.problem}`) : null));
+
+  main.replaceChildren(h("div", { class: "agents-page" },
+    h("aside", { class: "agents-list" },
+      h("h1", {}, "Agents"),
+      h("p", { class: "small muted" }, "Who does the work when you approve a work order."),
+      h("nav", { "aria-label": "Agents" }, rows.length ? rows : h("div", { class: "empty-list" }, "No agents.")),
+      h("div", { class: "agents-list-actions" },
+        h("button", { class: "btn small", onclick: () => newAgent(false) }, icon("plus"), "New agent"),
+        h("button", { class: "btn small", onclick: () => newAgent(true) }, "Copy from default"))),
+    h("section", { class: "agent-editor" }, ed.form ? renderAgentForm() : h("p", { class: "muted" }, "Choose an agent, or make a new one."))));
+}
+
+function renderAgentForm() {
+  const ed = state.agentEditor;
+  const form = ed.form;
+  const file = ed.file;  // null for a new agent
+  const source = file?.source || null;
+  const builtin = source === "built-in";
+  const errors = ed.errors || {};
+  const dirty = () => { if (!ed.dirty) { ed.dirty = true; saveRow.querySelector(".unsaved").hidden = false; } };
+  const bind = (key, el) => { el.addEventListener("input", (e) => { form[key] = e.target.value; dirty(); }); return el; };
+  const err = (key) => h("div", { class: "error-text", role: key === "_" ? "alert" : null }, errors[key] || "");
+  const input = (key, attrs = {}) => bind(key, h("input", { type: "text", value: form[key], id: `agent-${key.replace("_", "-")}`, ...attrs }));
+
+  const count = h("span", { class: "agent-count" });
+  const updateCount = () => {
+    const n = form.instructions.trim().length;
+    count.textContent = `${n.toLocaleString()} of ${ed.detail?.limit?.toLocaleString?.() || "20,000"} characters`;
+    count.classList.toggle("over", n > (ed.detail?.limit || 20000));
+  };
+  updateCount();
+  const instructions = bind("instructions", h("textarea", { class: "mono", rows: 16, id: "agent-instructions" }));
+  instructions.value = form.instructions;
+  instructions.addEventListener("input", updateCount);
+
+  const model = h("div", { class: "segmented", role: "group", "aria-label": "Runs on" },
+    [["claude", "Claude"], ["gpt", "GPT"]].map(([value, label]) => h("button", {
+      type: "button", "aria-pressed": form.model === value ? "true" : "false",
+      onclick: (e) => { form.model = value; dirty(); model.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
+    }, label)));
+
+  const notes = [];
+  if (builtin) notes.push(h("div", { class: "banner warn" }, "This is the built-in agent. LLM Hub's own file can't change: saving makes your own copy, which replaces it. Delete your copy later to get the built-in one back."));
+  const others = (ed.detail?.files || []).filter((f) => f.source !== source);
+  for (const other of others) {
+    const place = AGENT_PLACES[other.source];
+    const text = file?.in_effect
+      ? `This replaces the ${other.source === "built-in" ? "built-in agent" : `copy for ${place}`} with the same name.`
+      : other.in_effect ? `Not in effect: the ${other.source === "built-in" ? "built-in agent" : `copy for ${place}`} is used instead.` : "";
+    if (!text) continue;
+    notes.push(h("div", { class: "agent-note small muted" }, text, " ",
+      h("button", { class: "linklike", onclick: () => confirmSwitch(() => selectAgent(ed.selected.name, other.source)) }, `Open the ${place} one`)));
+  }
+  if (file?.error) notes.push(h("div", { class: "banner bad" }, `This file can't be loaded: ${file.error} Fix it below and save.`));
+  if (file?.extra_keys?.length) notes.push(h("div", { class: "banner warn" }, `Saving drops header lines LLM Hub doesn't know: ${file.extra_keys.join(", ")}.`));
+
+  const usage = ed.detail?.usage || {};
+  const used = Object.values(usage).reduce((a, b) => a + b, 0);
+  const parts = Object.entries(usage).map(([status, n]) => `${n} ${{ pr_opened: "with a pull request" }[status] || status}`);
+  const usageLine = file ? (used ? `Used by ${used} order${used === 1 ? "" : "s"} · ${parts.join(", ")}` : "Not used by any work order yet.") : "";
+
+  const save = (target) => (e) => busy(e.currentTarget, () => saveAgent(target));
+  const buttons = [];
+  if (file && !builtin) buttons.push(h("button", { class: "btn", onclick: () => deleteAgent() }, "Delete"));
+  if (source !== "user") buttons.push(h("button", { class: "btn", onclick: save("user") }, "Save for all projects"));
+  buttons.push(h("button", { class: "btn primary", onclick: save(source === "user" ? "user" : "project") }, icon("check"), "Save"));
+  const saveRow = h("div", { class: "agent-foot" },
+    h("span", { class: "small muted" }, usageLine, h("span", { class: "unsaved", hidden: !ed.dirty }, usageLine ? " · Unsaved changes" : "Unsaved changes")),
+    h("span", { class: "spacer" }), buttons);
+
+  return h("div", { class: "agent-form" },
+    h("div", { class: "agent-head" },
+      h("h2", {}, file ? form.name || ed.selected.name : "New agent"),
+      h("span", { class: "chip" }, file ? AGENT_PLACES[source] : "not saved yet"),
+      file ? h("code", { class: "agent-path", title: file.path }, file.path) : null),
+    notes,
+    err("_"),
+    h("div", { class: "agent-grid" },
+      h("label", { class: "field" }, h("span", {}, "Name"),
+        input("name", { placeholder: "backend-fixer", readonly: builtin, spellcheck: "false", autocapitalize: "off" }),
+        h("small", { class: "muted" }, builtin ? "To use another name, choose Copy from default." : "Lowercase letters, digits and dashes. It's also the file name."), err("name")),
+      h("div", { class: "field" }, h("span", {}, "Runs on"), model, err("model")),
+      h("label", { class: "field wide" }, h("span", {}, "When to pick this agent"), input("description", { placeholder: "Fixes bugs in the API service." }), err("description")),
+      h("label", { class: "field wide" }, h("span", {}, "Default folder (you can change it per order)"),
+        input("repository", { placeholder: "Empty: chosen for each order. A relative path starts at the project folder." }), err("repository")),
+      h("label", { class: "field" }, h("span", {}, "Base branch"), input("base_branch", { placeholder: "The repository's default branch" }), err("base_branch")),
+      h("div", { class: "agent-budget" },
+        h("label", { class: "field" }, h("span", {}, "Max turns"), input("max_turns", { inputmode: "numeric", placeholder: "1–200" }), err("max_turns")),
+        h("label", { class: "field" }, h("span", {}, "Max minutes"), input("max_minutes", { inputmode: "numeric", placeholder: "1–600" }), err("max_minutes")))),
+    h("label", { class: "field" }, h("span", { class: "agent-instr-label" }, "Instructions", count), instructions,
+      h("small", { class: "muted" }, "Given to the agent with every work order. Keep to what the repository doesn't already say: conventions, pitfalls and reasons."),
+      err("instructions")),
+    saveRow);
+}
+
+function confirmSwitch(fn) {
+  const ed = state.agentEditor;
+  if (ed.dirty && !confirm("You have unsaved changes to this agent. Leave without saving?")) return;
+  ed.dirty = false;
+  fn();
+}
+
+async function saveAgent(target) {
+  const ed = state.agentEditor;
+  const { instructions, ...fields } = ed.form;
+  const file = ed.file;
+  if (file?.source === "built-in" && !confirm(`This saves your own copy of the built-in agent for ${AGENT_PLACES[target]}. It replaces the built-in one until you delete it.`)) return;
+  if (file?.source === "project" && target === "user" && !confirm("This moves the agent from this project to all your projects: its file leaves this project's folder.")) return;
+  try {
+    const detail = file
+      ? await api(`/api/agents/${encodeURIComponent(ed.selected.name)}`, { method: "POST",
+          body: { fields, instructions, source: target, from_source: file.source, version: file.version } })
+      : await api("/api/agents", { method: "POST", body: { fields, instructions, source: target } });
+    ed.dirty = false;
+    toast(`${detail.name} saved for ${AGENT_PLACES[target]}`);
+    await loadAgentRows();
+    await selectAgent(detail.name, target);
+  } catch (err) {
+    const field = (AGENT_ERROR_FIELDS.find(([re]) => re.test(err.message)) || [])[1] || "_";
+    ed.errors = { [field]: err.message };
+    renderAgents();
+    document.querySelector(`#agent-${field.replace("_", "-")}`)?.focus();
+  }
+}
+
+function deleteAgent() {
+  const ed = state.agentEditor;
+  const { name, source } = ed.selected;
+  const open = ed.detail?.open_orders || 0;
+  const fallback = (ed.detail?.files || []).find((f) => f.source !== source && !f.error);
+  const lines = [];
+  const other = fallback && (fallback.source === "built-in" ? `the built-in ${name} agent` : `the ${name} agent for ${AGENT_PLACES[fallback.source]}`);
+  const they = open === 1 ? "It" : "They";
+  if (open) lines.push(h("div", { class: "banner warn" }, `${open} open work order${open === 1 ? " uses" : "s use"} ${name}. ` +
+    (fallback ? `${they}'ll get ${other} instead.` : `${they} can't run until you choose another agent, or make this one again.`)));
+  if (fallback && !open) lines.push(h("p", {}, `${other.charAt(0).toUpperCase() + other.slice(1)} takes over again.`));
+  const error = h("div", { class: "error-text", role: "alert" });
+  dialog(`Delete ${name}?`, `This deletes its file for ${AGENT_PLACES[source]}. You can't undo it here.`,
+    h("div", {}, lines, error),
+    (close) => [
+      h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn danger", onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          await api(`/api/agents/${encodeURIComponent(name)}/delete`, { method: "POST", body: { source, version: ed.file.version } });
+          close();
+          ed.dirty = false;
+          toast(`${name} deleted`);
+          await loadAgentRows();
+          if (ed.rows.some((r) => r.name === name)) await selectAgent(name);
+          else { ed.selected = null; ed.form = null; ed.file = null; history.replaceState(null, "", "#/agents"); showAgents(); }
+        } catch (err) { error.textContent = err.message; }
+      }) }, "Delete"),
+    ]);
+}
