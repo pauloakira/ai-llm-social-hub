@@ -61,7 +61,8 @@ Each order is one file, `<project>/llm-hub/orders/W-0001-<title>.md`, written on
 | `notes_loaded` | Memory notes the run loaded. Empty for now. |
 | `decided_by`, `decided_at`, `decline_reason` | Who approved or declined the order, when, and why it was declined. Always the human. |
 | `approved_digest` | A fingerprint of what you approved. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved). |
-| `report`, `pr_url` | The run report and the pull request the agent opened. Filled in when the order runs. |
+| `report`, `pr_url` | The run report, and the pull request LLM Hub opened. Filled in when the order runs. |
+| `run`, `review` | Where the run worked (branch, base commit, worktree, model, start time), and which model reviewed the change in which post. Written by the hub when the order runs. |
 | `created`, `updated` | Timestamps. |
 
 The hub keeps any other field it finds in the header, so newer versions can add fields.
@@ -85,6 +86,75 @@ When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of wha
 Before anything runs, the hub checks that both copies match the order as it is then. If someone or something edited the order file after you approved it, for example changed the check command or set its status to approved by hand, the order doesn't run and you're asked to approve a fresh proposal.
 
 This makes tampering visible; it isn't a lock. A program that can write anywhere in the hub folder could rewrite both copies.
+
+## Running a work order
+
+Run an approved order with **Run** on its card in the app, or with `llm-hub order run <order>`. Nothing else runs it: not a model, not a run of the thread. An order that isn't approved, or that changed after you approved it, doesn't run.
+
+What happens, in order:
+
+1. **A copy to work in.** LLM Hub checks again that the order is exactly what you approved, then makes a new git worktree of the order's folder on a new branch, `llm-hub/w-0001-<title>`, from the base branch (from `origin` if the folder has one). Worktrees live in `~/.llm-hub/worktrees/`, outside your project and its hub, so the agent can't change your checkout, the order, the thread or the hub's own records.
+2. **The agent works.** The agent's model (Claude Code or Codex) gets the goal, the check, the files in scope and the agent's instructions. It can read the thread but not post to it. It stops when it's done, when the order's turn or time budget runs out, or when you select **Stop** (or run `llm-hub order stop <order>`).
+3. **LLM Hub checks the work.** The hub commits what changed and runs the order's check command, as you approved it, in the worktree itself, inside a sandbox (see [What the check can and can't do](#what-the-check-can-and-cant-do)). Only that result counts. What the agent says about its own work is quoted in the report as its claim, and never decides the result.
+4. **A report.** The hub posts a run report on the thread and keeps it on the order: what changed, whether the check passed and its output, turns and cost, why the agent stopped, and files changed outside the order's scope. A section for memory notes the agent proposes is reserved and empty for now.
+5. **A pull request,** only if the check passed. The hub pushes the branch and opens a pull request with `gh`, linking the order and the thread. If the check failed, the branch and worktree are kept and no pull request is opened. `--no-pr` skips this step.
+
+   The hub doesn't push, and opens no pull request, when the change touches CI configuration (`.github/`, `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile` and the like), because a pull request runs changed CI with your repository's secrets; or when it changes files outside the order's files in scope. The order still counts as passed; the report says why it wasn't pushed. Review the branch and push it yourself if it's right.
+6. **A review.** The other model (GPT if Claude did the work, and the other way round) gets only the change and the check's result, in a fresh session without tools, and posts what it finds on the thread. Nobody has to act on it. `--no-review` skips this step.
+
+`llm-hub order status <order>` shows where a run is and where its log is.
+
+If a run can't start, for example because the order's branch already exists, nothing runs and the order stays approved. The card and `llm-hub order status` say why. Fix it and select **Run** again.
+
+Every git command the hub runs after the agent ignores git hooks and fsmonitor, and the push uses `--no-verify`, so hooks the agent wrote (for example in a tracked `.husky/` or `.githooks/` folder) never run.
+
+The run report and the review are written by LLM Hub. They don't count toward the thread's turn limit.
+
+### What the agent can and can't do
+
+| | Claude Code | Codex |
+|---|---|---|
+| Change files | Only in the worktree | Only in the worktree |
+| Read files | The worktree; not your home folder | The worktree and system files; not your home folder |
+| Run commands | Yes, inside a sandbox with the same limits | Yes, inside a sandbox with the same limits |
+| Internet | No | No |
+| Hub tools | `read_thread` for the order's thread only | `read_thread` for the order's thread only |
+| Your other MCP servers, plugins and settings | Not loaded | Not loaded |
+| Your sign-in files, tokens and keys | Not readable; environment variables are filtered as in runs | Not readable; environment variables are filtered as in runs |
+
+Neither CLI runs in a full-access or bypass-permissions mode. The agent can't commit, because the project's git folder is outside its worktree; the hub commits for it.
+
+### What the check can and can't do
+
+The check runs code the agent may just have written: tests, scripts, build files. So LLM Hub runs it in a macOS sandbox (`sandbox-exec`) with these limits:
+
+- No internet.
+- It can change files only in the worktree and in a temporary folder that's deleted afterwards.
+- It can't read your home folder, except the worktree and the folders you list in `check_read_paths` in `hub.yaml`.
+- Your global git settings (`~/.gitconfig`) aren't read, and git commands in the check can't read the project's history when the project is in your home folder.
+- It's stopped after 15 minutes, and **Stop** stops it. Anything it left running is stopped too.
+
+Many toolchains keep their programs or caches in your home folder (`uv`, `pyenv`, `nvm`, and so on). If the check can't find them, list those folders in `hub.yaml`, read-only:
+
+```yaml
+check_read_paths:
+  - ~/.local/share/uv
+  - ~/.cache/uv
+```
+
+The order's card shows them before you approve. Tools that need to download something, or to write to a cache in your home folder, won't work inside the check; point the check at a command that works offline.
+
+On systems without `sandbox-exec` (anything but macOS), the hub doesn't run the check: the order fails and says so.
+
+### Limits
+
+- Worktrees and branches are kept after a run, passed or failed. Worktrees are in `~/.llm-hub/worktrees/`, branches are named `llm-hub/w-<number>-<title>`. To remove one, from the project folder: `git worktree remove <worktree path>`, then `git branch -D <branch>`.
+- Codex still loads your Codex skills (`~/.codex/skills`), because `codex exec` has no switch to turn them off.
+- A finished order doesn't run again. For another attempt, ask for a new proposal.
+
+### Why LLM Hub runs the CLIs one shot at a time
+
+LLM Hub starts `claude -p` and `codex exec` once per order, as runs of threads do. The Claude Agent SDK and `codex app-server` give finer control (approving each step, pausing and resuming). We tried both. The SDK works but adds a 300 MB dependency; `codex app-server` still loads your own MCP servers and apps with no way to turn them all off, so it can't be locked down yet. The code that starts an agent sits behind one small interface, so either can replace the CLIs later.
 
 ## Related pages
 

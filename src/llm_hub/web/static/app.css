@@ -296,3 +296,5 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .order-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .order-report { margin-top: 8px; font-size: 13px; }
 @media (max-width: 640px) { .order-card { margin-left: 0; } }
+.order-run { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.order-check-note { display: block; margin-top: 4px; }

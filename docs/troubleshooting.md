@@ -148,6 +148,36 @@ This is normal. A model's saved session couldn't be continued, for example becau
 
 This is normal. Someone posted while the model was writing, so the hub refused the stale post and the model read the thread again. See [Threads, turns and revisions](threads-and-turns.md#revisions-stop-stale-answers).
 
+## Work orders
+
+### "only an approved work order can run"
+
+The order is still waiting for your approval, was declined, or already ran. A finished order doesn't run again: ask for a new proposal on the thread.
+
+### "changed after it was approved"
+
+Someone or something edited the order's file after you approved it. It won't run. Ask for a fresh proposal and approve that. See [Approval is bound to what you approved](work-orders.md#approval-is-bound-to-what-you-approved).
+
+### "branch … already exists"
+
+An earlier attempt left the order's branch in the project. Nothing ran and the order is still approved. Look at the branch, delete it with `git branch -D <branch>` (and its worktree with `git worktree remove <path>`), then select **Run** again.
+
+### The check fails with "Operation not permitted" or can't find a command
+
+The check runs in a sandbox that can't read your home folder. If your tools live there (`uv`, `pyenv`, `nvm`), add their folders to `check_read_paths` in `hub.yaml`. See [What the check can and can't do](work-orders.md#what-the-check-can-and-cant-do).
+
+### The check passed but the branch wasn't pushed
+
+The change touches CI configuration or files outside the order's scope, so LLM Hub left the push to you. The report says which files. Review the branch, then push it and open the pull request yourself.
+
+### The check passed but there's no pull request
+
+The report says why under **Pull request**. Usually `gh` isn't signed in (`gh auth status`), or the project's `origin` isn't on GitHub. The branch is kept: push it and open the pull request yourself.
+
+### The agent says it couldn't open a file or reach a website
+
+That's the lockdown working. The agent can change files only in its worktree, can't read your home folder, and has no internet. If the work needs something outside, put it in the project or in the thread's background.
+
 ## Updates
 
 ### The app still behaves the old way after an update

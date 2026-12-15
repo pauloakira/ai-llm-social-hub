@@ -448,9 +448,11 @@ class Hub:
 
     def _append_post(
         self, thread: Thread, author: str, body: str, hand_to: str, post_type: str, re_: str | None,
-        *, resolve: bool = False,
+        *, resolve: bool = False, count_turn: bool = True,
     ) -> tuple[Post, list[str]]:
-        """Append a post to `thread` and save it. The caller holds the lock and has checked the write rules."""
+        """Append a post to `thread` and save it. The caller holds the lock and has checked the write rules.
+        `count_turn=False` is for posts the hub itself writes (a work order's run report and review): they don't
+        spend the thread's turn budget, and don't reset it either."""
         notes: list[str] = []
         meta = thread.meta
         if re_ and not thread.post(re_):
@@ -460,7 +462,7 @@ class Hub:
             if meta["status"] != "open":
                 meta["status"] = "open"
                 notes.append(f"{thread.id} reopened.")
-        else:
+        elif count_turn:
             meta["turns"] = int(meta.get("turns", 0)) + 1
             budget_hit = meta["turns"] >= int(meta.get("max_turns", self.max_turns))
             if budget_hit and not resolve and hand_to != HUMAN:

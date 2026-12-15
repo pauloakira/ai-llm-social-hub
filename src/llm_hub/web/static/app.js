@@ -650,7 +650,8 @@ function renderOrder(order, thread) {
   const [label, tone] = ORDER_STATUS[order.status] || [order.status, ""];
   const budget = [order.budget.turns && `${order.budget.turns} turns`, order.budget.minutes && `${order.budget.minutes} minutes`].filter(Boolean).join(", ");
   const facts = h("dl", { class: "order-facts" },
-    h("dt", {}, "Done when"), h("dd", {}, order.check.description, h("code", { class: "order-check" }, order.check.command)),
+    h("dt", {}, "Done when"), h("dd", {}, order.check.description, h("code", { class: "order-check" }, order.check.command),
+      h("span", { class: "small muted order-check-note" }, checkNote(thread))),
     order.files.length ? [h("dt", {}, "Files"), h("dd", {}, order.files.map((f) => h("code", {}, f)))] : null,
     budget ? [h("dt", {}, "Time limit"), h("dd", {}, budget)] : null);
   const card = h("section", { class: `order-card ${order.status}`, id: `order-${order.id}` },
@@ -694,7 +695,7 @@ function renderOrder(order, thread) {
         h("label", { class: "field" }, h("span", {}, "Who does the work"), agentSelect),
         h("label", { class: "field" }, h("span", {}, "In which folder"), repo),
         h("label", { class: "field" }, h("span", {}, "Starting from branch (optional)"), branch)),
-      h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch and opens a pull request for you to merge."),
+      h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch. If the check passes, LLM Hub opens a pull request for you to merge."),
       error,
       h("div", { class: "order-actions" },
         h("button", { class: "btn", onclick: (e) => openDecline(order, thread) }, "Decline"),
@@ -705,11 +706,59 @@ function renderOrder(order, thread) {
     if (order.decided_by) lines.push(h("span", {}, `${order.status === "declined" ? "Declined" : "Approved"} by ${nameOf(order.decided_by)} ${when(order.decided_at)}`));
     if (order.decline_reason) lines.push(h("span", {}, `“${order.decline_reason}”`));
     if (order.pr_url) lines.push(h("a", { href: order.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Open the pull request"));
+    const run = order.run;
+    if (run && run.branch) lines.push(h("span", {}, `Branch ${run.branch}`));
     card.append(h("div", { class: "order-meta small muted" }, lines));
+    const running = run && run.status === "running";
+    if (running) {
+      card.append(h("div", { class: "order-run", role: "status" },
+        h("span", { class: "chip claude" }, ORDER_PHASE[run.phase] || run.phase),
+        run.turns ? h("span", { class: "small muted" }, `${run.turns} turns so far`) : null));
+    } else if (run && (run.status === "stopped" || (run.status === "failed" && order.status === "approved"))) {
+      card.append(h("p", { class: "small muted" }, run.reason));
+    }
     if (order.report) card.append(h("details", { class: "order-report" }, h("summary", {}, "Run report"), markdown(order.report)));
+    const error = h("div", { class: "error-text", role: "alert" });
+    const act = async (button, path, done) => busy(button, async () => {
+      try {
+        await api(`/api/orders/${order.id}/${path}`, { method: "POST", body: { expected_revision: order.revision } });
+        toast(done);
+        await openThread(thread.id);
+      } catch (err) {
+        if (err.status === 409) { toast(err.message); await openThread(thread.id); return; }
+        error.textContent = err.message;
+      }
+    });
+    if (order.status === "approved" && !running) {
+      card.append(
+        h("p", { class: "small muted" }, "The agent works in a copy of the folder on a new branch, and can change files only there. Then LLM Hub runs the check itself and, if it passes, opens a pull request for you to merge."),
+        error,
+        h("div", { class: "order-actions" },
+          h("button", { class: "btn primary", onclick: (e) => act(e.currentTarget, "run", `${order.id} started`) }, icon("play"), "Run")));
+    } else if (running) {
+      card.append(error, h("div", { class: "order-actions" },
+        h("button", { class: "btn", onclick: (e) => act(e.currentTarget, "stop", `Stopping ${order.id}`) }, "Stop")));
+    }
   }
   return card;
 }
+
+function checkNote(thread) {
+  const extra = thread.check_read_paths;
+  let text = "LLM Hub runs this check itself, after the agent, in a sandbox: no internet, it can change files only in the agent's copy of the folder, and it can't read your home folder.";
+  if (Array.isArray(extra) && extra.length) text += ` It can also read: ${extra.join(", ")} (check_read_paths in hub.yaml).`;
+  else if (typeof extra === "string") text += ` ${extra}`;
+  return text;
+}
+
+const ORDER_PHASE = {
+  starting: "Starting",
+  agent: "The agent is working",
+  check: "Running the check",
+  "pull request": "Opening the pull request",
+  review: "Getting a review",
+  finished: "Finishing",
+};
 
 function openDecline(order, thread) {
   const reason = h("textarea", { rows: 3, placeholder: "Not needed any more." });

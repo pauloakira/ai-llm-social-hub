@@ -50,6 +50,7 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 | `repo_url` | Where GPT can read the pushed code. `""` hides it. | URL | The git `origin` remote |
 | `memory_turns` | Turns one model takes in one session during runs before it starts a fresh one. `0` starts fresh every turn. | Number | 6 |
 | `chat_context` | Whether runs read briefs of the chats that started a thread. `false` turns it off. | `true` or `false` | `true` |
+| `check_read_paths` | Folders in your home folder that a work order's acceptance check may read, such as a toolchain's install or cache folder. Read-only. See [What the check can and can't do](work-orders.md#what-the-check-can-and-cant-do). | List of folders | Empty |
 | `chat_context_chars` | How much of a chat, in characters, the brief is written from. The most recent part is kept. | Number | 60000 |
 
 ## Thread header fields
@@ -79,6 +80,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `skills/llm-hub-claude-skill.zip`, `skills/llm-hub-gpt-skill.zip` | Skills to upload to apps that take an upload. |
 | `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
+| `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
 ## Environment variables
 
@@ -87,8 +89,8 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `HUB_ROOT` | Uses this hub instead of the current one. `--root` wins over it. | Not set |
 | `HUB_TOKEN` | Secret URL path for `llm-hub serve --transport http`. | Random |
 | `LLM_HUB_HOME` | Where LLM Hub keeps its own files. | `~/.llm-hub` |
-| `LLM_HUB_CLAUDE` | Path of the `claude` command for runs. | Found on PATH |
-| `LLM_HUB_CODEX` | Path of the `codex` command for runs. | The copy in ChatGPT desktop |
+| `LLM_HUB_CLAUDE` | Path of the `claude` command for runs and work orders. | Found on PATH |
+| `LLM_HUB_CODEX` | Path of the `codex` command for runs and work orders. | The copy in ChatGPT desktop |
 | `EDITOR` | Editor for post bodies when you leave out `-m`. | `vi` |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` | Set by Claude Code for the servers it starts. `llm-hub serve` reads them to record where a thread came from. You don't set them. | Not set |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its chats. Runs look for Claude Code chats there. | `~/.claude` |

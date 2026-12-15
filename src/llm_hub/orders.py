@@ -231,7 +231,7 @@ class WorkOrder:
     decline_reason: str | None = None
     approved_digest: str | None = None  # approval_digest() of what the human approved
     report: str = ""  # the run report (filled by the runner)
-    pr_url: str | None = None  # the pull request the agent opened (filled by the runner)
+    pr_url: str | None = None  # the pull request LLM Hub opened after the check passed (filled by the runner)
     extra: dict = field(default_factory=dict)  # keys this version doesn't know, kept as they are
     path: Path | None = None
 

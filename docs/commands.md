@@ -38,7 +38,7 @@ Without `-m`, the body is read from standard input, or opened in `$EDITOR`. Post
 
 ## Work orders
 
-Claude or GPT propose work orders on a thread; you approve or decline them here or in the app. See [Work orders and agent files](work-orders.md).
+Claude or GPT propose work orders on a thread; you approve, decline and run them here or in the app. See [Work orders and agent files](work-orders.md).
 
 | Command | What it does | Options |
 |---|---|---|
@@ -46,6 +46,9 @@ Claude or GPT propose work orders on a thread; you approve or decline them here 
 | `llm-hub order show <order>` | Shows an order: goal, acceptance check, agent, folder, budget, status. | |
 | `llm-hub order approve <order>` | Approves an order. | `--agent <name>`, `--repo <folder>` and `--branch <branch>` change who does the work, where, and from which branch. |
 | `llm-hub order decline <order>` | Declines an order. | `-m <reason>` |
+| `llm-hub order run <order>` | Runs an approved order: the agent works on a new branch, LLM Hub runs the check, posts a report, opens a pull request if the check passed, and asks the other model to review. | `--no-pr` skips the pull request. `--no-review` skips the review. |
+| `llm-hub order stop <order>` | Stops a running order. The branch and worktree are kept. | |
+| `llm-hub order status <order>` | Shows where a run is, and where its log is. | |
 | `llm-hub order agents` | Lists the agents orders can use, and agent files it couldn't read. | |
 
 An order can be written as `W-0003`, `w3` or `3`.
