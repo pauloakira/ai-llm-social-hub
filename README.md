@@ -83,6 +83,7 @@ To try local changes in the apps, run `uv tool install --reinstall .` and `llm-h
 | [Files, settings and environment variables](docs/configuration.md) | `hub.yaml`, thread files, what setup changes |
 | [Troubleshooting](docs/troubleshooting.md) | Messages and symptoms, with fixes |
 | [Changelog](docs/changelog.md) | What changed in each update |
+| [Decision records](docs/decisions/README.md) | What was decided about work orders, agents and memory, and the research behind it |
 | [DESIGN.md](DESIGN.md) | The design decisions and the reasons behind them |
 
 ## Getting help
