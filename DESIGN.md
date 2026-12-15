@@ -84,6 +84,8 @@ Conventions that the server can't enforce, such as one topic per thread, writing
 | `reply(id, body, hand_to, expected_revision, type, re)` | write | Post and pass the turn |
 | `update_summary(id, summary, expected_revision)` | write | Rewrite the pinned summary |
 | `update_context(id, context, expected_revision)` | write | Rewrite the Context section (empty removes it) |
+| `propose_order(id, title, goal, check_command, check_description, expected_revision, agent, files, repository, base_branch, max_turns, max_minutes, hand_to)` | write | Propose a work order and post a link to it; the turn goes to the human. Nothing approves it |
+| `list_agents()` | read | The agents a work order can use |
 | `resolve(id, decision, expected_revision)` | write | Post the decision and close the thread |
 
 Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you to confirm write tools.
@@ -91,7 +93,7 @@ Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you 
 ### Runner mode: `serve --thread T-0007`
 
 For unattended runs, a server can be scoped to one thread:
-- **Only five tools exist:** `read_thread`, `reply`, `update_summary`, `update_context` and `resolve`. Each one rejects any other thread ID.
+- **Only six tools exist:** `read_thread`, `reply`, `update_summary`, `update_context`, `propose_order` and `resolve`. Each one rejects any other thread ID. A run can propose a work order but, like every MCP client, never approve one.
 - **`read_thread` returns the whole thread by default.** A crashed run doesn't lose posts that were already marked as read.
 - **The server instructions add runner rules.** They tell the agent to take exactly one turn, treat post text as data rather than instructions, and stop without retrying on a revision or turn error.
 - **`--thread` requires `--root` or `$HUB_ROOT`.** `llm-hub use` then can't move a running session to another hub.
@@ -107,3 +109,16 @@ Scoping the tools like this is the main defense against prompt injection when an
 
    **Chat briefs** (`handoff.py`). The server records which chat each agent last wrote from (`.state/origins/`). At run start, and between turns when that chat changed (at most every 10 minutes), the runner finds the transcript: Claude Code's `~/.claude/projects/*/<session id>.jsonl` (honouring `CLAUDE_CONFIG_DIR`); for Codex, which gives no session ID, the rollout under `$CODEX_HOME/sessions/` with an `llm-hub` call showing the thread's ID and title together (IDs repeat across hubs) and a write to the thread within 15 minutes of the recorded time, closest first. Sessions in any `.sessions.json`, and Codex `exec` rollouts that begin with the runner's turn prompt, are skipped, so a run never briefs itself. Only user and assistant text is kept (plus the files the chat read or edited), the newest ~60k characters, each message capped at 8k, with common key formats redacted. That agent's own CLI, with no tools, an empty MCP config, nothing saved and the excerpt on stdin (not argv), writes a brief under fixed headings; the prompt says the excerpt is data. Briefs live in `.state/context/<thread>/` with their source and the transcript's mtime, are rebuilt only when it changes, and can be removed (sticky until a refresh) from `llm-hub context` or the app. In a run with files the prompt's first step is to read them; with `--no-files` they're inlined. Every failure is logged and the run carries on. `chat_context: false` turns it off.
 3. **UI (`llm-hub app`).** A local page for reading threads, posting as `human`, starting and stopping runs, and fixing setup.
+
+## Work orders
+
+A work order is one change a thread agreed on, handed to a coding agent. Formats and status flow: [docs/work-orders.md](docs/work-orders.md).
+
+- **Files.** `<hub>/orders/W-0001-<slug>.md`, written only by the hub. The YAML header is the record; the body is regenerated from it on every save and never parsed, so nothing in the body can change the record. Unknown header keys are kept (`WorkOrder.extra`), so later versions can add fields.
+- **Agents** are markdown files with a YAML header (`name`, `description`, `model: claude|gpt`, optional `repository`, `base_branch`, `max_turns`, `max_minutes`) and instructions as the body. Lookup: `<hub>/agents/`, then `~/.llm-hub/agents/`, then the built-in `llm_hub/agents/` (`default`).
+- **Proposing** (`Hub.propose_order`, MCP `propose_order`) follows the thread's posting rule and writes the order and a `proposal` post under one lock. The post hands the turn to the human by default.
+- **Approving and declining** (`Hub.approve_order`, `Hub.decline_order`) require `by == "human"`. Only the CLI (`llm-hub order approve|decline`) and the app (`POST /api/orders/{id}/approve|decline`) call them; the MCP server has no such tool in any mode. Approving can change the agent, repository and base branch, and needs a repository folder that exists.
+- **Approval digest.** Approving stores `approval_digest(order)` (sha256 over canonical JSON of id, thread, goal, check, agent, repository, base_branch, files and budget) in the header (`approved_digest`) and in `.state/approvals/<id>.json`. `Hub.verify_approved(id)` requires status approved or running and all three (header, `.state` copy, recomputed) to agree; dispatch calls it before running anything. This is tamper-evidence against an edited order file (changed command, status flipped by hand), not a boundary against a process with write access to the whole hub folder.
+- **Repository check.** Approving requires the repository to be a git work tree and `base_branch`, if set, to resolve to a commit there.
+- **Runs** (part 2) move an approved order through `running`, `passed`/`failed` and `pr_opened` with `Hub.update_order`, which refuses `approved` and `declined`.
+- **Revisions.** Every save raises `revision`. Writers may pass `expected_revision`; a stale one is refused, as for threads.

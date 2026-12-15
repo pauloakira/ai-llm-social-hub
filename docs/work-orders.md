@@ -1,0 +1,93 @@
+Owner: Paulo Akira   Status: current   Last reviewed: 14 December 2026
+
+# Work orders and agent files
+
+This page describes the two file formats behind work orders: the agent files that say who does the work, and the work order record the hub keeps for each order. A work order is one change a thread agreed on, handed to a coding agent. The models only propose orders; you approve or decline each one before anything runs.
+
+## Agent files
+
+An agent file is a markdown file with a header between two `---` lines. The header says which model runs the agent and where it works by default; the text below the header is the agent's instructions.
+
+```markdown
+---
+name: backend-fixer
+description: Fixes bugs in the API service.
+model: claude
+repository: services/api
+base_branch: main
+max_turns: 40
+max_minutes: 30
+---
+
+Run the API's tests before and after your change. Keep migrations reversible.
+```
+
+| Key | Required | What it holds |
+|---|---|---|
+| `name` | Yes | Lowercase letters, digits and dashes. The file must be named after it: `backend-fixer.md`. |
+| `description` | Yes | One line saying when to pick this agent. |
+| `model` | Yes | `claude` (Claude Code) or `gpt` (Codex). |
+| `repository` | No | The folder the agent works in by default. You can change it for each order. A relative path is taken from the project that holds the hub (for project agents) or from your home folder (for your own agents). |
+| `base_branch` | No | The branch to start from. Empty means the repository's default branch. |
+| `max_turns`, `max_minutes` | No | The agent's default budget for one order: 1 to 200 turns, 1 to 600 minutes. |
+
+The instructions are limited to 20,000 characters. Keep them to what the repository doesn't already say: conventions, pitfalls and reasons.
+
+### Where agent files live
+
+The hub looks for an agent by name in this order, and the first match wins:
+
+1. The project's agents: `<project>/llm-hub/agents/<name>.md`. Keep these in git with the threads.
+2. Your own agents: `~/.llm-hub/agents/<name>.md` (or `$LLM_HUB_HOME/agents/`).
+3. The built-in agents that come with LLM Hub. There is one, `default`: a general coding agent run by Claude, working in the project that holds the hub.
+
+A file with the same name as a built-in agent replaces it. A file with a mistake doesn't stop the others from loading; `llm-hub order agents` lists the agents and any files it couldn't read, with the reason.
+
+## The work order record
+
+Each order is one file, `<project>/llm-hub/orders/W-0001-<title>.md`, written only by the hub. The header between the `---` lines is the record. The text below it is regenerated from the header every time the order changes, so edits there are lost.
+
+| Field | What it holds |
+|---|---|
+| `id`, `title` | `W-0001` and a short title. |
+| `status` | `proposed`, `approved`, `declined`, `running`, `passed`, `failed` or `pr_opened`. |
+| `revision` | Raised by every change. A writer may send the revision it read; if the order changed since, the write is refused. |
+| `thread`, `proposed_by`, `proposed_in` | The thread the order came from, who proposed it, and the post that links to it. |
+| `agent`, `repository`, `base_branch` | Who does the work, in which folder, from which branch. You can change all three before approving. |
+| `budget` | `turns` and `minutes` for the run. They default to the agent's. |
+| `goal` | What the change should achieve. |
+| `check` | The acceptance check: `command`, which must exit 0 when the work is done, and `description`, what it shows in plain language. |
+| `files` | Paths or patterns in scope. Empty means not limited. |
+| `notes_loaded` | Memory notes the run loaded. Empty for now. |
+| `decided_by`, `decided_at`, `decline_reason` | Who approved or declined the order, when, and why it was declined. Always the human. |
+| `approved_digest` | A fingerprint of what you approved. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved). |
+| `report`, `pr_url` | The run report and the pull request the agent opened. Filled in when the order runs. |
+| `created`, `updated` | Timestamps. |
+
+The hub keeps any other field it finds in the header, so newer versions can add fields.
+
+### Status flow
+
+```
+proposed ─► approved ─► running ─► passed ─► pr_opened
+    │           │          └─────► failed
+    └───────────┴─► declined
+```
+
+- A model on a thread can only propose an order. The proposal is a post on the thread that hands the turn to you.
+- Only you can approve or decline an order: in the LLM Hub app, or with `llm-hub order approve` and `llm-hub order decline`. The hub's MCP server has no tool that approves, in chats or in runs.
+- Approving needs a folder that is a git checkout, and, if you give a base branch, a branch that exists there. You can decline an order until it starts running.
+
+### Approval is bound to what you approved
+
+When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the agent, the folder, the branch, the files and the budget. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
+
+Before anything runs, the hub checks that both copies match the order as it is then. If someone or something edited the order file after you approved it, for example changed the check command or set its status to approved by hand, the order doesn't run and you're asked to approve a fresh proposal.
+
+This makes tampering visible; it isn't a lock. A program that can write anywhere in the hub folder could rewrite both copies.
+
+## Related pages
+
+- [Threads, turns and revisions](threads-and-turns.md)
+- [llm-hub commands](commands.md)
+- [Files, settings and environment variables](configuration.md)

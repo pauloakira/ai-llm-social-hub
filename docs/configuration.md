@@ -12,6 +12,8 @@ These files live in `<project>/llm-hub/`.
 |---|---|---|
 | `hub.yaml` | The hub's settings. See below. | Yes |
 | `threads/T-0007-<title>.md` | One thread: header, background (`## Context`, optional), summary and posts. | Yes |
+| `orders/W-0001-<title>.md` | One work order. Written only by the hub. See [Work orders](work-orders.md). | Yes |
+| `agents/<name>.md` | The project's own agents for work orders. | Yes |
 | `.state/cursors.json` | Which posts each agent has read. | No, gitignored |
 | `.state/origins/<thread>.json` | Which chat each model last wrote to the thread from, and when. See below. | No, gitignored |
 | `.state/lock` | Lock that stops two servers writing at once. | No, gitignored |
@@ -75,6 +77,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `app-token` | The secret that signs your browser in to the LLM Hub app. Don't share it. |
 | `app.log` | The app server's log. |
 | `skills/llm-hub-claude-skill.zip`, `skills/llm-hub-gpt-skill.zip` | Skills to upload to apps that take an upload. |
+| `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
 
 ## Environment variables

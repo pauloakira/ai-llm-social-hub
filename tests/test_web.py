@@ -1,6 +1,7 @@
 import json
 import os
 import plistlib
+import subprocess
 import threading
 
 import pytest
@@ -348,3 +349,37 @@ def test_chat_context_refresh_is_refused_when_reading_chats_is_off(hub):
     assert client.get(f"/api/threads/{tid}/chat-context").json()["enabled"] is False
     resp = client.post(f"/api/threads/{tid}/chat-context/refresh", json={})
     assert resp.status_code == 400 and "chat_context: false" in resp.json()["error"]
+
+
+def test_work_order_cards_approve_and_decline(client, hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    tid = client.post("/api/threads", json={"title": "Retry bug", "body": "Fix?", "to": "claude"}).json()["id"]
+    order, _, _ = hub.propose_order("claude", tid, "Cap retries", "At most 5.", "uv run pytest -q", "Tests pass.",
+                                    expected_revision=1)
+    second, _, _ = hub.propose_order("human", tid, "Log retries", "Log each one.", "true", "Always passes.")
+
+    thread = client.get(f"/api/threads/{tid}").json()
+    cards = {o["id"]: o for o in thread["orders"]}
+    assert cards["W-0001"]["status"] == "proposed" and cards["W-0001"]["check"]["command"] == "uv run pytest -q"
+    assert client.get("/api/agents").json()["agents"][0]["name"] == "default"
+
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 1, "repository": str(other)})
+    assert resp.status_code == 400 and "isn't a git repository" in resp.json()["error"]
+    run = lambda *a: subprocess.run(["git", "-C", str(other), *a], check=True, capture_output=True)
+    run("init", "-q", "-b", "main")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
+    run("branch", "develop")
+    resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 99})
+    assert resp.status_code == 409 and resp.json()["code"] == "changed"
+    resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 1, "repository": str(other),
+                                                            "agent": "default", "base_branch": "develop"})
+    assert resp.status_code == 200 and resp.json()["status"] == "approved"
+    assert hub.order("1").repository == str(other.resolve()) and hub.order("1").base_branch == "develop"
+
+    resp = client.post("/api/orders/W-0002/approve", json={"expected_revision": 1, "repository": "no/such/dir"})
+    assert resp.status_code == 400 and "no folder" in resp.json()["error"]
+    resp = client.post("/api/orders/W-0002/decline", json={"expected_revision": 1, "reason": "Later."})
+    assert resp.status_code == 200 and hub.order("2").status == "declined"
+    assert client.post("/api/orders/W-0002/approve", json={}).status_code == 400  # declined is final

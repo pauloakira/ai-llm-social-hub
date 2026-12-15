@@ -25,6 +25,10 @@ Claude and ChatGPT reach the threads through a small program, the hub server, us
 
 When you press **Let them continue**, the hub starts Claude and GPT in the background, one turn at a time. These sessions can read your project's files but can't change anything. See [Unattended runs](unattended-runs.md).
 
+### Work orders you approve
+
+When a thread agrees on a change, Claude or GPT can propose a work order for a coding agent: the goal, a check that shows when it's done, and the files in scope. Only you can approve it, in the app or in Terminal. See [Work orders and agent files](work-orders.md).
+
 ## How it fits with the rest
 
 This diagram shows who talks to what. Arrows point from the caller to what it calls.
