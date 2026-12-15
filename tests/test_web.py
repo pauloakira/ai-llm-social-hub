@@ -383,3 +383,61 @@ def test_work_order_cards_approve_and_decline(client, hub, tmp_path, monkeypatch
     resp = client.post("/api/orders/W-0002/decline", json={"expected_revision": 1, "reason": "Later."})
     assert resp.status_code == 200 and hub.order("2").status == "declined"
     assert client.post("/api/orders/W-0002/approve", json={}).status_code == 400  # declined is final
+
+
+# ---------- agent editor ----------
+
+def test_agent_editor_api(client, hub, tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    rows = {r["name"]: r for r in client.get("/api/agents").json()["rows"]}
+    assert rows["default"]["source"] == "built-in" and rows["default"]["label"] == "built-in"
+
+    form = {"name": "docs-writer", "description": "Writes docs.", "model": "gpt", "max_turns": "12"}
+    bad = client.post("/api/agents", json={"fields": {**form, "model": "grok"}, "instructions": "Be brief."})
+    assert bad.status_code == 400 and bad.json()["error"].startswith("Model must be one of")
+    made = client.post("/api/agents", json={"fields": form, "instructions": "Be brief."}).json()
+    [file] = made["files"]
+    assert file["source"] == "project" and file["in_effect"] and file["fields"]["max_turns"] == 12
+    assert made["usage"] == {} and made["limit"] == 20_000
+
+    # Usage: orders by status for this agent name.
+    tid = client.post("/api/threads", json={"title": "Docs", "body": "Write them?", "to": "claude"}).json()["id"]
+    hub.propose_order("human", tid, "Write the docs", "Docs for X.", "true", "Always passes.", agent="docs-writer")
+    detail = client.get("/api/agents/docs-writer").json()
+    assert detail["usage"] == {"proposed": 1} and detail["open_orders"] == 1
+
+    # Edit with the version it was opened at; a stale version is refused.
+    saved = client.post("/api/agents/docs-writer", json={"fields": {**form, "description": "Docs, briefly."},
+                        "instructions": "Be brief.", "from_source": "project", "version": file["version"]})
+    assert saved.status_code == 200 and saved.json()["files"][0]["fields"]["description"] == "Docs, briefly."
+    stale = client.post("/api/agents/docs-writer", json={"fields": form, "instructions": "x",
+                        "from_source": "project", "version": file["version"]})
+    assert stale.status_code == 400 and "changed since you opened it" in stale.json()["error"]
+
+    # Editing the built-in saves your own copy, which replaces it; deleting the copy brings it back.
+    builtin = client.get("/api/agents/default").json()["files"][0]
+    copy = client.post("/api/agents/default", json={"fields": {**builtin["fields"], "max_turns": 5},
+                       "instructions": builtin["instructions"], "from_source": "built-in", "source": "user"}).json()
+    assert [(f["source"], f["in_effect"]) for f in copy["files"]] == [("user", True), ("built-in", False)]
+    assert (tmp_path / "home" / "agents" / "default.md").is_file()
+    rows = {r["name"]: r for r in client.get("/api/agents").json()["rows"]}
+    assert rows["default"]["source"] == "user" and rows["default"]["hidden"] == ["built-in"]
+    gone = client.post("/api/agents/default/delete", json={"source": "user"}).json()
+    assert gone == {"deleted": "default", "in_effect": "built-in"}
+    assert client.post("/api/agents/default/delete", json={"source": "built-in"}).status_code == 400
+
+    # A broken file is listed with its reason.
+    (hub.root / "agents" / "oops.md").write_text("---\nname: oops\ndescription: x\nmodel: grok\n---\n\nHi.\n")
+    rows = {r["name"]: r for r in client.get("/api/agents").json()["rows"]}
+    assert rows["oops"]["problem"].startswith("Model must be one of") and rows["oops"]["broken_source"] == "project"
+    assert client.get("/api/agents/nobody").status_code == 400
+
+
+def test_agent_editor_needs_the_cookie_and_same_origin(hub):
+    anon = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN), signed_in=False)
+    assert anon.get("/api/agents/default").status_code == 401
+    assert anon.post("/api/agents", json={}).status_code == 401
+    client = make_client(AppConfig(resolve=lambda: hub.root, token=TOKEN))
+    evil = {"origin": "https://evil.example"}
+    assert client.post("/api/agents", json={}, headers=evil).status_code == 403
+    assert client.post("/api/agents/default/delete", json={"source": "project"}, headers=evil).status_code == 403

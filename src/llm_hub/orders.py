@@ -229,7 +229,9 @@ def agent_files(hub_root: Path, name: str) -> list[dict]:
         if entry["error"] is None:
             try:
                 parse_agent(path.read_text(), path, source, base)
-            except (HubError, OSError, UnicodeDecodeError) as exc:
+            except HubError as exc:
+                entry["error"] = str(_no_prefix(exc, path))
+            except (OSError, UnicodeDecodeError) as exc:
                 entry["error"] = str(exc)
         result.append(entry)
     in_effect = next((f["source"] for f in result if not f["error"]), None)

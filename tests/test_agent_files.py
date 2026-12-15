@@ -134,7 +134,7 @@ def test_broken_file_is_listed_and_can_be_fixed(root):
     folder.mkdir()
     (folder / "oops.md").write_text("---\nname: oops\nmodel: grok\ncolour: red\n---\n\nHi.\n")
     [entry] = agent_files(root, "oops")
-    assert entry["error"] and "unknown header key(s) colour" in entry["error"] and not entry["in_effect"]
+    assert entry["error"] and entry["error"].startswith("Unknown header key(s) colour") and not entry["in_effect"]
     assert entry["fields"] == {"name": "oops", "model": "grok"} and entry["extra_keys"] == ["colour"]
     save_agent(root, fields(name="oops"), entry["instructions"], previous=("oops", "project"),
                expected_version=entry["version"])

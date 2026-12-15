@@ -33,6 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .. import handoff, runner
+from .. import orders as agent_store
 from ..orders import load_agents
 from ..store import HUMAN, NOBODY, POST_TYPES, Hub, HubError, Post, Thread
 
@@ -319,7 +320,74 @@ def create_app(config: AppConfig) -> Starlette:
         agents, problems = load_agents(hub().root)
         return JSONResponse({"agents": [
             {"name": a.name, "model": a.model, "description": a.description, "repository": a.repository,
-             "base_branch": a.base_branch, "source": a.source} for a in agents.values()], "problems": problems})
+             "base_branch": a.base_branch, "source": a.source} for a in agents.values()], "problems": problems,
+            "rows": agent_rows(hub().root)})
+
+    # ----- agent editor: only the human writes agent files (no MCP tool or run can) -----
+
+    def agent_detail(current: Hub, name: str) -> dict:
+        found = agent_store.agent_files(current.root, name)
+        if not found:
+            raise HubError(f"No agent named {name!r}.")
+        usage: dict[str, int] = {}
+        for order in current.orders():
+            if order.agent == name:
+                usage[order.status] = usage.get(order.status, 0) + 1
+        return {
+            "name": name,
+            "files": [{**f, "label": agent_store.SOURCE_LABELS[f["source"]]} for f in found],
+            "usage": usage,
+            "open_orders": usage.get("proposed", 0) + usage.get("approved", 0),
+            "limit": agent_store.INSTRUCTIONS_LIMIT,
+        }
+
+    def agent_rows(root: Path) -> list[dict]:
+        rows = []
+        for name in agent_store.agent_names(root):
+            found = agent_store.agent_files(root, name)
+            effective = next((f for f in found if f["in_effect"]), None)
+            top = found[0]
+            shown = effective or top
+            rows.append({
+                "name": name, "model": shown["fields"].get("model"), "description": shown["fields"].get("description"),
+                "source": shown["source"], "label": agent_store.SOURCE_LABELS[shown["source"]],
+                "problem": top["error"], "broken_source": top["source"] if top["error"] else None,
+                "hidden": [f["source"] for f in found if f is not shown],
+            })
+        return rows
+
+    async def get_agent_detail(request: Request) -> Response:
+        return JSONResponse(agent_detail(hub(), request.path_params["name"]))
+
+    async def create_agent(request: Request) -> Response:
+        current = hub()
+        data = await body_of(request)
+        fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+        agent = agent_store.save_agent(current.root, fields, str(data.get("instructions") or ""),
+                                       data.get("source") or "project")
+        return JSONResponse(agent_detail(current, agent.name))
+
+    async def update_agent(request: Request) -> Response:
+        current = hub()
+        name = request.path_params["name"]
+        data = await body_of(request)
+        fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+        from_source = data.get("from_source") or "project"
+        if from_source not in ("project", "user", "built-in"):
+            raise HubError("Unknown place for this agent.")
+        agent = agent_store.save_agent(
+            current.root, fields, str(data.get("instructions") or ""), data.get("source") or from_source,
+            previous=(name, from_source), expected_version=data.get("version"),
+        )
+        return JSONResponse(agent_detail(current, agent.name))
+
+    async def remove_agent(request: Request) -> Response:
+        current = hub()
+        name = request.path_params["name"]
+        data = await body_of(request)
+        now = agent_store.delete_agent(current.root, name, str(data.get("source") or ""),
+                                       expected_version=data.get("version"))
+        return JSONResponse({"deleted": name, "in_effect": now})
 
     def order_conflict(current: Hub, oid: str, expected) -> JSONResponse | None:
         if expected is None:
@@ -534,6 +602,10 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads/{tid}/chat-context/refresh", api(refresh_chat_context), methods=["POST"]),
         Route("/api/threads/{tid}/chat-context/{agent}/remove", api(remove_chat_context), methods=["POST"]),
         Route("/api/agents", api(list_agents)),
+        Route("/api/agents", api(create_agent), methods=["POST"]),
+        Route("/api/agents/{name}", api(get_agent_detail)),
+        Route("/api/agents/{name}", api(update_agent), methods=["POST"]),
+        Route("/api/agents/{name}/delete", api(remove_agent), methods=["POST"]),
         Route("/api/orders/{oid}/approve", api(approve_order), methods=["POST"]),
         Route("/api/orders/{oid}/decline", api(decline_order), methods=["POST"]),
         Route("/api/events", api(events)),
