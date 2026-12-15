@@ -650,7 +650,8 @@ function renderOrder(order, thread) {
   const [label, tone] = ORDER_STATUS[order.status] || [order.status, ""];
   const budget = [order.budget.turns && `${order.budget.turns} turns`, order.budget.minutes && `${order.budget.minutes} minutes`].filter(Boolean).join(", ");
   const facts = h("dl", { class: "order-facts" },
-    h("dt", {}, "Done when"), h("dd", {}, order.check.description, h("code", { class: "order-check" }, order.check.command)),
+    h("dt", {}, "Done when"), h("dd", {}, order.check.description, h("code", { class: "order-check" }, order.check.command),
+      h("span", { class: "small muted order-check-note" }, checkNote(thread))),
     order.files.length ? [h("dt", {}, "Files"), h("dd", {}, order.files.map((f) => h("code", {}, f)))] : null,
     budget ? [h("dt", {}, "Time limit"), h("dd", {}, budget)] : null);
   const card = h("section", { class: `order-card ${order.status}`, id: `order-${order.id}` },
@@ -713,7 +714,7 @@ function renderOrder(order, thread) {
       card.append(h("div", { class: "order-run", role: "status" },
         h("span", { class: "chip claude" }, ORDER_PHASE[run.phase] || run.phase),
         run.turns ? h("span", { class: "small muted" }, `${run.turns} turns so far`) : null));
-    } else if (run && run.status === "stopped") {
+    } else if (run && (run.status === "stopped" || (run.status === "failed" && order.status === "approved"))) {
       card.append(h("p", { class: "small muted" }, run.reason));
     }
     if (order.report) card.append(h("details", { class: "order-report" }, h("summary", {}, "Run report"), markdown(order.report)));
@@ -740,6 +741,14 @@ function renderOrder(order, thread) {
     }
   }
   return card;
+}
+
+function checkNote(thread) {
+  const extra = thread.check_read_paths;
+  let text = "LLM Hub runs this check itself, after the agent, in a sandbox: no internet, it can change files only in the agent's copy of the folder, and it can't read your home folder.";
+  if (Array.isArray(extra) && extra.length) text += ` It can also read: ${extra.join(", ")} (check_read_paths in hub.yaml).`;
+  else if (typeof extra === "string") text += ` ${extra}`;
+  return text;
 }
 
 const ORDER_PHASE = {

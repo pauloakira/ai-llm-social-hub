@@ -128,7 +128,15 @@ def _thread_full(hub: Hub, thread: Thread, first_unread: str | None) -> dict:
         "posts": [_post(p) for p in thread.posts],
         "first_unread": first_unread,
         "orders": [_order(o) for o in hub.orders(thread=thread.id)],
+        "check_read_paths": _check_read_paths(hub),
     }
+
+
+def _check_read_paths(hub: Hub) -> list[str] | str:
+    try:
+        return execute.check_read_paths(hub)
+    except HubError as exc:
+        return str(exc)
 
 
 def _order(order) -> dict:

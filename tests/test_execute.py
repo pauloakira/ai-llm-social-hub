@@ -34,6 +34,27 @@ elif mode == "tamper":  # stands in for an agent that got around the lockdown an
     text = open(order).read().replace("command: python3 check.py", "command: 'true'")
     open(order, "w").write(text)
     emit(type="done", summary="Done.")
+elif mode == "hooks":  # a tracked hooks folder, as husky sets up, and a CI workflow-free change
+    os.makedirs(os.path.join(wt, ".githooks"), exist_ok=True)
+    for hook in ("pre-commit", "pre-push", "post-commit"):
+        path = os.path.join(wt, ".githooks", hook)
+        open(path, "w").write(f"#!/bin/sh\ntouch {os.environ['HOOK_MARKER']}-{hook}\n")
+        os.chmod(path, 0o755)
+    open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a + b\n")
+    emit(type="done", summary="Fixed.")
+elif mode == "ci":
+    os.makedirs(os.path.join(wt, ".github", "workflows"), exist_ok=True)
+    open(os.path.join(wt, ".github", "workflows", "x.yml"), "w").write("on: push\n")
+    open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a + b\n")
+    emit(type="done", summary="Fixed.")
+elif mode == "stray":
+    open(os.path.join(wt, "notes.txt"), "w").write("x\n")
+    open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a + b\n")
+    emit(type="done", summary="Fixed.")
+elif mode == "probe":  # the check will run this: it tries to get out of the check's sandbox
+    open(os.path.join(wt, "probe.py"), "w").write(open(os.environ["PROBE_SOURCE"]).read())
+    open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a + b\n")
+    emit(type="done", summary="Fixed.")
 elif mode == "nothing":
     emit(type="done", summary="Nothing to do.")
 elif mode in ("loop", "slow"):
@@ -109,9 +130,10 @@ def setup(tmp_path, monkeypatch):
     return hub, repo, thread, script
 
 
-def approved(hub, thread, **kw):
+def approved(hub, thread, check="python3 check.py", **kw):
+    kw.setdefault("files", ["calc.py"])
     order, _, _ = hub.propose_order(HUMAN, thread.id, "Make add add", "add must return a + b.",
-                                    "python3 check.py", "check.py prints ok", files=["calc.py"], **kw)
+                                    check, "check.py prints ok", **kw)
     return hub.approve_order(order.id, HUMAN)
 
 
@@ -327,13 +349,15 @@ def test_a_second_run_of_the_same_order_is_refused(setup):
         os.close(lock)
 
 
-def test_existing_branch_fails_cleanly(setup):
+def test_a_run_that_cant_start_leaves_the_order_approved(setup):
     hub, repo, thread, script = setup
     order = approved(hub, thread)
     git("branch", execute.branch_name(order), cwd=repo)
-    run(hub, order, drivers(script, "fix"))
-    order = hub.order(order.id)
-    assert order.status == "failed" and "already exists" in order.report
+    state = run(hub, order, drivers(script, "fix"))
+    assert hub.order(order.id).status == "approved"  # nothing ran, so the approval isn't used up
+    assert state.status == "failed" and "already exists" in state.reason and "still approved" in state.reason
+    git("branch", "-D", execute.branch_name(order), cwd=repo)
+    assert run(hub, order, drivers(script, "fix")).status == "done"
 
 
 def test_scope_report_lists_files_outside_scope():
@@ -421,3 +445,140 @@ def test_read_only_server_has_only_read_thread(setup):
     assert [t.name for t in tools] == ["read_thread"]
     with pytest.raises(HubError, match="scoped to one thread"):
         build_server("claude", lambda: hub.root, read_only=True)
+
+
+# ---------- what the hub does after the agent: no hooks, no CI, a sandboxed check ----------
+
+def fake_gh(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    calls = tmp_path / "gh-calls"
+    (bin_dir / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\necho https://github.com/o/r/pull/9\n")
+    (bin_dir / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    return calls
+
+
+def test_hooks_the_agent_wrote_never_run(setup, tmp_path, monkeypatch):
+    hub, repo, thread, script = setup
+    git("config", "core.hooksPath", ".githooks", cwd=repo)  # as husky does; the hooks folder is in the worktree
+    marker = tmp_path / "hook-ran"
+    monkeypatch.setenv("HOOK_MARKER", str(marker))
+    fake_gh(tmp_path, monkeypatch)
+    order = approved(hub, thread, files=[])
+    run(hub, order, drivers(script, "hooks"), open_pr=True)
+    assert hub.order(order.id).status == "pr_opened"  # pushed and opened...
+    assert not list(tmp_path.glob("hook-ran*"))  # ...without running pre-commit, post-commit or pre-push
+
+
+@pytest.mark.parametrize("mode, files, why", [
+    ("ci", [], "CI configuration"),
+    ("stray", ["calc.py"], "outside the order's scope"),
+])
+def test_ci_or_out_of_scope_changes_are_never_pushed(setup, tmp_path, monkeypatch, mode, files, why):
+    hub, repo, thread, script = setup
+    calls = fake_gh(tmp_path, monkeypatch)
+    order = approved(hub, thread, files=files)
+    run(hub, order, drivers(script, mode), open_pr=True)
+    order = hub.order(order.id)
+    assert order.status == "passed" and order.pr_url is None
+    assert "not pushed" in order.report and why in order.report and "push it yourself" in order.report
+    assert not calls.exists()
+    assert not git("ls-remote", "--heads", "origin", order.extra["run"]["branch"], cwd=repo)
+    assert git("rev-parse", "--verify", order.extra["run"]["branch"], cwd=repo)  # the branch is kept
+
+
+PROBE = """
+import os, socket
+def t(name, f):
+    try:
+        f()
+        print(name, "ALLOWED")
+    except Exception as e:
+        print(name, "blocked", type(e).__name__)
+home = os.environ["HOME"]
+t("read-secret", lambda: open(os.path.join(home, "secret.txt")).read())
+t("write-home", lambda: open(os.path.join(home, "escaped.txt"), "w").write("x"))
+t("write-tmp", lambda: open("/tmp/llm-hub-check-escape.txt", "w").write("x"))
+t("network", lambda: socket.create_connection(("1.1.1.1", 443), timeout=3))
+t("write-worktree", lambda: open("inside.txt", "w").write("x"))
+t("write-tmpdir", lambda: open(os.path.join(os.environ["TMPDIR"], "x"), "w").write("x"))
+"""
+
+
+@pytest.mark.skipif(not Path(execute.SANDBOX_EXEC).exists(), reason="needs macOS sandbox-exec")
+def test_the_check_runs_sandboxed(setup, tmp_path, monkeypatch):
+    hub, _, thread, script = setup
+    home = Path(os.environ["LLM_HUB_HOME"]).parent  # worktrees live under it, as ~/.llm-hub does under ~
+    monkeypatch.setenv("HOME", str(home))
+    (home / "secret.txt").write_text("DECOY")
+    probe = tmp_path / "probe_source.py"
+    probe.write_text(PROBE)
+    monkeypatch.setenv("PROBE_SOURCE", str(probe))
+    order = approved(hub, thread, check="python3 probe.py", files=[])
+    run(hub, order, drivers(script, "probe"))
+    report = hub.order(order.id).report
+    for name in ("read-secret", "write-home", "write-tmp", "network"):
+        assert f"{name} blocked" in report, report
+    assert "write-worktree ALLOWED" in report and "write-tmpdir ALLOWED" in report
+    assert "DECOY" not in report and not (home / "escaped.txt").exists()
+    assert not Path("/tmp/llm-hub-check-escape.txt").exists()
+
+
+def test_check_profile_allows_extra_read_paths(tmp_path):
+    home = tmp_path / "home"
+    profile = execute.check_profile(home / "wt", tmp_path / "t", home, [str(home / ".cache" / "uv")])
+    assert "(deny network*)" in profile and f'(deny file-read* (subpath "{home.resolve()}"))' in profile
+    assert f'(subpath "{home / ".cache" / "uv"}")' in profile
+
+
+def test_check_read_paths_come_from_hub_yaml(setup):
+    hub, *_ = setup
+    assert execute.check_read_paths(hub) == []
+    hub.config["check_read_paths"] = ["~/.cache/uv"]
+    assert execute.check_read_paths(hub) == [str(Path("~/.cache/uv").expanduser().resolve())]
+
+
+@pytest.mark.skipif(not Path(execute.SANDBOX_EXEC).exists(), reason="needs macOS sandbox-exec")
+def test_a_check_that_times_out_leaves_nothing_running(tmp_path):
+    start = time.monotonic()
+    code, output = execute.run_check("sleep 31.4159 & sleep 31.4159", tmp_path, timeout=1)
+    assert code == 124 and "was stopped" in output and time.monotonic() - start < 10
+    time.sleep(0.3)
+    left = subprocess.run(["pgrep", "-f", "sleep 31.4159"], capture_output=True, text=True).stdout
+    assert not left.strip()
+
+
+@pytest.mark.skipif(not Path(execute.SANDBOX_EXEC).exists(), reason="needs macOS sandbox-exec")
+def test_stop_during_the_check_stops_it(setup):
+    hub, _, thread, script = setup
+    order = approved(hub, thread, check="sleep 27.1828")
+
+    def stopper():
+        for _ in range(400):
+            state = execute.load_state(hub.root, order.id)
+            if state and state.phase == "check":
+                time.sleep(0.5)
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=stopper, daemon=True).start()
+    start = time.monotonic()
+    state = run(hub, order, drivers(script, "fix"), open_pr=True)
+    assert state.status == "stopped" and time.monotonic() - start < 15
+    order = hub.order(order.id)
+    assert order.status == "failed" and "during the check" in order.report and order.pr_url is None
+    assert not subprocess.run(["pgrep", "-f", "sleep 27.1828"], capture_output=True, text=True).stdout.strip()
+
+
+def test_hub_posts_dont_spend_the_turn_budget(setup):
+    hub, _, thread, script = setup
+    order = approved(hub, thread)
+    hub.reply(HUMAN, thread.id, "Go ahead.", "gpt", "note")
+    hub.reply("gpt", thread.id, "Looks right.", "human", "note", expected_revision=hub.get(thread.id).revision)  # one model post, so the count isn't 0
+    before = int(hub.get(thread.id).meta["turns"])
+    assert before == 1
+    run(hub, order, drivers(script, "fix"))
+    after = hub.get(thread.id)
+    assert after.posts[-1].type == "critique" and int(after.meta.get("turns", 0)) == before

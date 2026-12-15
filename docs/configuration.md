@@ -50,6 +50,7 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 | `repo_url` | Where GPT can read the pushed code. `""` hides it. | URL | The git `origin` remote |
 | `memory_turns` | Turns one model takes in one session during runs before it starts a fresh one. `0` starts fresh every turn. | Number | 6 |
 | `chat_context` | Whether runs read briefs of the chats that started a thread. `false` turns it off. | `true` or `false` | `true` |
+| `check_read_paths` | Folders in your home folder that a work order's acceptance check may read, such as a toolchain's install or cache folder. Read-only. See [What the check can and can't do](work-orders.md#what-the-check-can-and-cant-do). | List of folders | Empty |
 | `chat_context_chars` | How much of a chat, in characters, the brief is written from. The most recent part is kept. | Number | 60000 |
 
 ## Thread header fields

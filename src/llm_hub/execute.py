@@ -50,7 +50,21 @@ DIFF_LIMIT = 60_000  # characters of diff a reviewer gets
 REPORT_LIMIT = 30_000
 PROPOSED_NOTES = ("### Proposed memory notes\n\n"
                   "_Reserved: notes the agent proposes for the repository's memory will go here. Not implemented yet._")
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
+# Every git (and gh) command the hub runs ignores hooks and fsmonitor, so nothing the agent wrote in the worktree
+# (a tracked hooks folder that core.hooksPath points at, say) runs outside its sandbox. Config from the environment
+# wins over the repository's own config.
+GIT_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
+    "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false",
+}
+# Changes to these never get pushed by the hub: a pull request from the same repository runs changed CI definitions
+# with the repository's secrets. Patterns as in an order's `files`.
+CI_PATHS = (".github/", ".gitlab-ci.yml", ".gitlab/", ".circleci/", "azure-pipelines.yml", ".azure-pipelines/",
+            "Jenkinsfile", ".buildkite/", ".travis.yml", "bitbucket-pipelines.yml", ".drone.yml", ".woodpecker/",
+            ".woodpecker.yml", "appveyor.yml", ".appveyor.yml", "cloudbuild.yaml", "cloudbuild.yml")
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Keep the agent's tools from leaving caches in the worktree, where the hub's commit would pick them up.
 NO_CACHES = {"PYTHONDONTWRITEBYTECODE": "1"}
 
@@ -503,20 +517,92 @@ class Result:
     pr_note: str = ""
 
 
-def run_check(command: str, worktree: Path, timeout: int = CHECK_TIMEOUT) -> tuple[int, str]:
-    """The acceptance check, run by the hub in the worktree. The human approved this command with the order."""
+def check_read_paths(hub: Hub) -> list[str]:
+    """Extra folders the check may read in your home folder (toolchains, caches): `check_read_paths` in hub.yaml."""
+    paths = hub.config.get("check_read_paths") or []
+    if not isinstance(paths, list):
+        raise HubError("check_read_paths in hub.yaml must be a list of folders.")
+    return [str(Path(os.path.expanduser(str(p))).resolve()) for p in paths]
+
+
+def _sb(path: str) -> str:
+    return json.dumps(path)  # a Seatbelt string literal: double quotes, backslash escapes
+
+
+def check_profile(worktree: Path, tmp: Path, home: Path, extra_read: list[str]) -> str:
+    """A macOS Seatbelt profile for the acceptance check: no network, writes only to the worktree and a temp folder,
+    nothing in the home folder readable except the worktree and `extra_read`."""
+    wt, tmp, home = str(worktree.resolve()), str(tmp.resolve()), str(home.resolve())
+    readable = [wt, *extra_read]
+    ancestors = sorted({str(a) for r in readable for a in Path(r).parents if str(a).startswith(home)})
+    return "\n".join([
+        "(version 1)",
+        "(allow default)",
+        "(deny network*)",
+        "(deny file-write*)",
+        f"(allow file-write* (subpath {_sb(wt)}) (subpath {_sb(tmp)}) (literal \"/dev/null\") (literal \"/dev/zero\")"
+        " (literal \"/dev/dtracehelper\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\"))",
+        f"(deny file-read* (subpath {_sb(home)}))",
+        "(allow file-read* " + " ".join(f"(subpath {_sb(r)})" for r in readable) + ")",
+        *(["(allow file-read-metadata " + " ".join(f"(literal {_sb(a)})" for a in ancestors) + ")"] if ancestors else []),
+        "",
+    ])
+
+
+def run_check(command: str, worktree: Path, *, extra_read: list[str] | None = None, timeout: int = CHECK_TIMEOUT,
+              child: list | None = None) -> tuple[int, str]:
+    """The acceptance check, run by the hub in the worktree inside a sandbox, because what it executes (tests,
+    scripts) was just written by the agent. The human approved the command with the order."""
+    import shutil
+    import tempfile
+
+    if not Path(SANDBOX_EXEC).exists():
+        raise HubError("There's no sandbox for the acceptance check on this system (it needs macOS sandbox-exec), "
+                       "so LLM Hub didn't run it. Review the branch and run the check yourself.")
+    tmp = Path(tempfile.mkdtemp(prefix="llm-hub-check-"))
     try:
-        proc = subprocess.run(["/bin/sh", "-c", command], cwd=worktree, capture_output=True, text=True,
-                              timeout=timeout, env={**agent_env(), **GIT_ENV}, start_new_session=True)
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
-        return 124, f"{out}\n[llm-hub] The check took longer than {timeout // 60} minutes and was stopped."
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        profile = tmp / "check.sb"
+        work_tmp = tmp / "tmp"
+        work_tmp.mkdir()
+        profile.write_text(check_profile(worktree, work_tmp, Path.home(), extra_read or []))
+        env = {**agent_env(), **GIT_ENV, **NO_CACHES, "TMPDIR": str(work_tmp), "XDG_CACHE_HOME": str(work_tmp),
+               "GIT_CONFIG_GLOBAL": "/dev/null"}
+        out_file = tmp / "output"
+        with out_file.open("w") as out:
+            proc = subprocess.Popen([SANDBOX_EXEC, "-f", str(profile), "/bin/sh", "-c", command], cwd=worktree,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                    start_new_session=True)
+            if child is not None:
+                child[:] = [proc]  # Stop kills its process group
+            try:
+                code = proc.wait(timeout=timeout)
+                note = ""
+            except subprocess.TimeoutExpired:
+                kill_group(proc.pid)
+                proc.wait()
+                code, note = 124, f"\n[llm-hub] The check took longer than {timeout // 60} minutes and was stopped."
+            finally:
+                kill_group(proc.pid, grace=1.0)  # anything it left running in the background
+                if child is not None:
+                    child[:] = []
+        return code, out_file.read_text(errors="replace") + note
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def push_blockers(changed: list[str], files: list[str]) -> list[str]:
+    """Why the hub won't push this change itself: it touches CI definitions, or files outside the order's scope."""
+    reasons = []
+    if ci := [p for p in changed if any(p == c or p.startswith(c) for c in CI_PATHS)]:
+        reasons.append("it changes CI configuration (" + ", ".join(f"`{p}`" for p in ci[:5]) + ")")
+    if strays := out_of_scope(changed, files):
+        reasons.append("it changes files outside the order's scope (" + ", ".join(f"`{p}`" for p in strays[:5]) + ")")
+    return reasons
 
 
 def open_pull_request(worktree: Path, order: WorkOrder, branch: str, base: str, report: str) -> str:
     """Push the branch and open a pull request; returns its URL."""
-    git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=worktree, timeout=300)
+    git("push", "--quiet", "--no-verify", "-u", "origin", f"{branch}:{branch}", cwd=worktree, timeout=300)
     body = (f"Work order **{order.id}** from LLM Hub thread **{order.thread}**"
             + (f" (proposed in {order.proposed_in})" if order.proposed_in else "") + ".\n\n"
             f"## Goal\n\n{order.goal}\n\n## Acceptance check\n\n{order.check.description}\n\n"
@@ -574,10 +660,11 @@ def format_report(order: WorkOrder, spec: AgentDef, model: str, result: Result, 
 
 def post_to_thread(hub: Hub, thread_id: str, author: str, body: str, post_type: str = "note"):
     """Post a hub-written message on the order's thread, handing the turn to the human. The hub writes it, so it
-    isn't held to the agents' turn rules; the post says it was written by LLM Hub."""
+    isn't held to the agents' turn rules and doesn't spend the thread's turn budget; the post says it was written
+    by LLM Hub."""
     with hub._lock():
         thread = hub.get(thread_id)
-        post, _ = hub._append_post(thread, author, body, HUMAN, post_type, None)
+        post, _ = hub._append_post(thread, author, body, HUMAN, post_type, None, count_turn=False)
     return post
 
 
@@ -645,6 +732,10 @@ def run_order(
         return _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change)
     finally:
         os.close(lock)
+
+
+class _Stopped(Exception):
+    """Stop arrived while the check ran."""
 
 
 def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change) -> OrderRun:
@@ -722,21 +813,28 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
         else:
             update(phase="check")
             log(f"check: {order.check.command}")
-            code, output = run_check(order.check.command, worktree)
+            code, output = run_check(order.check.command, worktree, extra_read=check_read_paths(hub), child=child)
+            if stopping[0]:
+                raise _Stopped
             result.check_exit, result.check_output = code, output
             log(f"check exited {code}")
             result.status = "passed" if code == 0 else "failed"
             result.reason = "" if code == 0 else f"The acceptance check failed (exit {code})."
-    except HubError as exc:
-        log(f"error: {exc}")
-        result = Result(status="failed", reason=str(exc), stopped_by="setup")
-        if hub.order(oid).status == "approved":  # nothing ran: record it as a failed run, never back to approved
-            hub.update_order(oid, status="running")
+    except _Stopped:
+        log("stopped during the check")
+        result.status, result.stopped_by = "failed", "stopped"
+        result.check_exit, result.reason = None, "You stopped the run during the check, so the check didn't finish."
     except Exception as exc:  # noqa: BLE001 - always record the end of a run
-        log(f"error: {exc!r}")
-        result = Result(status="failed", reason=f"The run failed: {exc}", stopped_by="setup")
+        log(f"error: {exc if isinstance(exc, HubError) else repr(exc)}")
+        reason = str(exc) if isinstance(exc, HubError) else f"The run failed: {exc}"
         if hub.order(oid).status == "approved":
-            hub.update_order(oid, status="running")
+            # Nothing ran (the worktree couldn't be made): the order stays approved, so it can run once it's fixed.
+            signal.signal(signal.SIGTERM, previous)
+            update(status="failed", phase="finished", reason=f"Didn't start: {reason} The order is still approved.")
+            log(f"--- didn't start: {reason} ---")
+            logf.close()
+            return state
+        result = Result(status="failed", reason=reason, stopped_by="setup")
     finally:
         signal.signal(signal.SIGTERM, previous)
 
@@ -748,6 +846,10 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
             result.pr_note = "not opened (run with --no-pr)."
         elif stopping[0]:
             result.pr_note = "not opened (the run was stopped)."
+        elif blockers := push_blockers(result.changed, order.files):
+            result.pr_note = ("not pushed, because " + " and ".join(blockers) + ". Review the branch and push it "
+                              "yourself if it's right.")
+            log(f"pull request: not pushed: {'; '.join(blockers)}")
         else:
             update(phase="pull request")
             try:

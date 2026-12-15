@@ -297,3 +297,4 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .order-report { margin-top: 8px; font-size: 13px; }
 @media (max-width: 640px) { .order-card { margin-left: 0; } }
 .order-run { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.order-check-note { display: block; margin-top: 4px; }
