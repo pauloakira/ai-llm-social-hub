@@ -388,6 +388,65 @@ def cmd_resolve(args: argparse.Namespace) -> None:
     print(f"{thread.id} resolved.")
 
 
+def _order_text(order) -> str:
+    budget = ", ".join(part for part in (
+        f"{order.budget.turns} turns" if order.budget.turns else "",
+        f"{order.budget.minutes} minutes" if order.budget.minutes else "") if part) or "the agent's default"
+    lines = [
+        f"{order.id} · {order.title}",
+        f"  status:     {order.status}" + (f" (by {order.decided_by}, {order.decided_at})" if order.decided_by else ""),
+        f"  from:       {order.thread}" + (f" {order.proposed_in}" if order.proposed_in else "")
+        + f", proposed by {order.proposed_by}",
+        f"  agent:      {order.agent}",
+        f"  repository: {order.repository or '(choose one with --repo when approving)'}",
+        f"  base:       {order.base_branch or 'the repository\'s default branch'}",
+        f"  budget:     {budget}",
+        f"  done when:  {order.check.description}",
+        f"              $ {order.check.command}",
+    ]
+    if order.files:
+        lines.append(f"  files:      {', '.join(order.files)}")
+    if order.decline_reason:
+        lines.append(f"  declined:   {order.decline_reason}")
+    if order.pr_url:
+        lines.append(f"  pull request: {order.pr_url}")
+    lines += ["", "  Goal:", *[f"    {line}" for line in order.goal.splitlines()]]
+    if order.report:
+        lines += ["", "  Run report:", *[f"    {line}" for line in order.report.splitlines()]]
+    return "\n".join(lines)
+
+
+def cmd_order(args: argparse.Namespace) -> None:
+    from .orders import load_agents
+
+    hub = Hub(resolve_root(args.root))
+    action = args.action
+    if action == "list":
+        found = hub.orders(thread=args.thread, status=None if args.status == "all" else args.status)
+        for order in found:
+            print(f"{order.id} · {order.title} [{order.status}] · {order.thread} · agent {order.agent}")
+        if not found:
+            print("No work orders." if args.status == "all" else f"No {args.status} work orders.")
+    elif action == "show":
+        print(_order_text(hub.order(args.order)))
+    elif action == "approve":
+        order = hub.approve_order(args.order, HUMAN, agent=args.agent, repository=args.repo,
+                                  base_branch=args.branch)
+        print(_order_text(order))
+        print(f"\nApproved {order.id}. It runs in {order.repository} with the {order.agent} agent.")
+    elif action == "decline":
+        order = hub.decline_order(args.order, HUMAN, args.message or "")
+        print(f"Declined {order.id} · {order.title}.")
+    elif action == "agents":
+        agents, problems = load_agents(hub.root)
+        for agent in agents.values():
+            print(f"{agent.name} ({agent.model}, {agent.source}) · {agent.description}")
+            if agent.repository:
+                print(f"    repository: {agent.repository}")
+        for problem in problems:
+            print(f"couldn't load: {problem}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="llm-hub", description="Threads for multiple LLMs, stored as markdown.")
     parser.add_argument("--root", help="hub directory (or its repo); default: the hub picked with `use`")
@@ -490,6 +549,25 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("thread")
     p.add_argument("-m", "--message", help=body_help)
     p.set_defaults(func=cmd_resolve)
+
+    p = sub.add_parser("order", help="list, show, approve or decline work orders")
+    osub = p.add_subparsers(dest="action", required=True)
+    o = osub.add_parser("list", help="list work orders (default: the ones waiting for you)")
+    o.add_argument("--status", default="proposed",
+                   choices=["all", "proposed", "approved", "declined", "running", "passed", "failed", "pr_opened"])
+    o.add_argument("--thread", help="only orders from this thread")
+    o = osub.add_parser("show", help="show one work order")
+    o.add_argument("order")
+    o = osub.add_parser("approve", help="approve a work order, optionally changing where and by whom it runs")
+    o.add_argument("order")
+    o.add_argument("--agent", help="use this agent instead")
+    o.add_argument("--repo", help="work in this folder instead")
+    o.add_argument("--branch", help="start from this branch instead")
+    o = osub.add_parser("decline", help="decline a work order")
+    o.add_argument("order")
+    o.add_argument("-m", "--message", help="why (optional)")
+    osub.add_parser("agents", help="list the agents work orders can use")
+    p.set_defaults(func=cmd_order)
 
     args = parser.parse_args(argv)
     try:

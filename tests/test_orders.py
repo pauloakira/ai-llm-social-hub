@@ -190,3 +190,35 @@ def test_unknown_order_keys_survive(hub):
     again = hub.order(order.id)
     assert again.extra == {"future_field": 7} and "future_field: 7" in again.path.read_text()
     assert parse_order(again.render()).to_meta() == again.to_meta()
+
+
+# ---------- CLI ----------
+
+def test_order_commands(hub, capsys, tmp_path):
+    from llm_hub.cli import main
+
+    first, _, _ = propose(hub)
+    root = ["--root", str(hub.root)]
+    main([*root, "order", "list"])
+    assert "W-0001 · Cap retries at five [proposed] · T-0001 · agent default" in capsys.readouterr().out
+    main([*root, "order", "show", "1"])
+    out = capsys.readouterr().out
+    assert "done when:  The retry tests pass." in out and "$ uv run pytest -q tests/test_retry.py" in out
+
+    main([*root, "order", "approve", "W-0001", "--repo", str(tmp_path), "--branch", "develop"])
+    out = capsys.readouterr().out
+    assert "Approved W-0001" in out and hub.order("1").repository == str(tmp_path.resolve())
+    assert hub.order("1").base_branch == "develop" and hub.order("1").decided_by == "human"
+
+    second, _, _ = propose(hub, author="human", expected_revision=None)
+    main([*root, "order", "decline", "2", "-m", "Out of scope."])
+    assert hub.order("2").decline_reason == "Out of scope."
+    main([*root, "order", "list"])
+    assert capsys.readouterr().out.strip().endswith("No proposed work orders.")
+    main([*root, "order", "list", "--status", "all"])
+    assert capsys.readouterr().out.count("W-000") == 2
+
+    with pytest.raises(SystemExit, match="declined; it can't become approved"):
+        main([*root, "order", "approve", "2"])
+    main([*root, "order", "agents"])
+    assert "default (claude, built-in)" in capsys.readouterr().out
