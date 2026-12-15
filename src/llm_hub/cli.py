@@ -95,8 +95,10 @@ def cmd_serve(args: argparse.Namespace) -> None:
             raise HubError("--thread requires --root (or $HUB_ROOT) so the scope can't drift.")
         root = resolve_root(args.root)
         Hub(root).get(args.thread)  # fail fast if the thread doesn't exist
-        server = build_server(args.agent, lambda: root, thread=args.thread)
+        server = build_server(args.agent, lambda: root, thread=args.thread, read_only=args.read_only)
     else:
+        if args.read_only:
+            raise HubError("--read-only needs --thread.")
         server = build_server(args.agent, lambda: resolve_root(args.root))
     if args.transport == "stdio":
         server.run("stdio")
@@ -416,6 +418,42 @@ def _order_text(order) -> str:
     return "\n".join(lines)
 
 
+def _order_run(hub: Hub, args: argparse.Namespace) -> None:
+    """`llm-hub order run|stop|status`: carry out an approved order (see execute.py)."""
+    from . import execute
+
+    oid = hub.order(args.order).id
+    if args.action == "stop":
+        print(f"Stopping {oid}…" if execute.stop(hub.root, oid) else f"{oid} isn't running.")
+        return
+    if args.action == "status":
+        state = execute.load_state(hub.root, oid)
+        if not state:
+            print(f"{oid} has never run.")
+        else:
+            turns = f" · {state.turns} turns" if state.turns else ""
+            print(f"{oid}: {state.status} ({state.phase}){turns}. {state.reason}".strip())
+            if state.branch:
+                print(f"Branch: {state.branch} · worktree: {state.worktree}")
+            print(f"Log: {execute.log_path(hub.root, oid)}")
+        return
+    command = _llm_hub_command()
+    if not command:
+        raise HubError("No permanent llm-hub install found. Install it first: "
+                       "uv tool install git+https://github.com/pauloakira/ai-llm-social-hub")
+    shown = [None]
+
+    def show(state: "execute.OrderRun") -> None:
+        if state.phase != shown[0]:
+            print(f"{time.strftime('%H:%M:%S')} {state.phase}…", flush=True)
+        shown[0] = state.phase
+
+    state = execute.run_order(hub.root, oid, mcp_command=command, open_pr=not args.no_pr,
+                              reviewer=not args.no_review, on_change=show)
+    print(f"{state.status}: {state.reason}")
+    print(f"Log: {execute.log_path(hub.root, oid)}")
+
+
 def cmd_order(args: argparse.Namespace) -> None:
     from .orders import load_agents
 
@@ -437,6 +475,8 @@ def cmd_order(args: argparse.Namespace) -> None:
     elif action == "decline":
         order = hub.decline_order(args.order, HUMAN, args.message or "")
         print(f"Declined {order.id} · {order.title}.")
+    elif action in ("run", "stop", "status"):
+        _order_run(hub, args)
     elif action == "agents":
         agents, problems = load_agents(hub.root)
         for agent in agents.values():
@@ -473,6 +513,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--token", help="secret URL path segment for http (default: $HUB_TOKEN or random)")
     p.add_argument("--thread", help="runner mode: expose only the tools to take a turn on this thread")
+    p.add_argument("--read-only", action="store_true",
+                   help="with --thread: expose only read_thread (for coding agents running a work order)")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("setup", help="install the skills and register the hub in Claude and ChatGPT/Codex")
@@ -550,7 +592,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("-m", "--message", help=body_help)
     p.set_defaults(func=cmd_resolve)
 
-    p = sub.add_parser("order", help="list, show, approve or decline work orders")
+    p = sub.add_parser("order", help="list, show, approve, decline, run or stop work orders")
     osub = p.add_subparsers(dest="action", required=True)
     o = osub.add_parser("list", help="list work orders (default: the ones waiting for you)")
     o.add_argument("--status", default="proposed",
@@ -567,6 +609,14 @@ def main(argv: list[str] | None = None) -> None:
     o.add_argument("order")
     o.add_argument("-m", "--message", help="why (optional)")
     osub.add_parser("agents", help="list the agents work orders can use")
+    o = osub.add_parser("run", help="carry out an approved work order: worktree, agent, check, pull request")
+    o.add_argument("order")
+    o.add_argument("--no-pr", action="store_true", help="don't push or open a pull request, even if the check passes")
+    o.add_argument("--no-review", action="store_true", help="don't ask the other model to review the change")
+    o = osub.add_parser("stop", help="stop a running work order")
+    o.add_argument("order")
+    o = osub.add_parser("status", help="show how a work order's run is going")
+    o.add_argument("order")
     p.set_defaults(func=cmd_order)
 
     args = parser.parse_args(argv)
