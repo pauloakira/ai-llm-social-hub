@@ -108,9 +108,13 @@ def format_line(thread: Thread, extra: str = "") -> str:
     return f"- {thread.id} · {thread.title} [{m['status']}, awaiting {m['awaiting']}, {len(thread.posts)} posts]{extra}"
 
 
-def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = None) -> MCPServer:
+def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = None,
+                 read_only: bool = False) -> MCPServer:
     """`thread` scopes the server to one thread (runner mode): only the tools needed to take a turn
-    there are registered, and they reject any other thread ID."""
+    there are registered, and they reject any other thread ID. `read_only` (with `thread`) registers only
+    read_thread: a coding agent running a work order may read the thread it came from, never write to the hub."""
+    if read_only and not thread:
+        raise HubError("A read-only server must be scoped to one thread.")
     scope = normalize_thread_id(thread) if thread else None
     agent_name = agent  # who this server posts as (a tool argument may be called `agent`)
 
@@ -146,6 +150,8 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         """Register a tool; in thread-scoped mode only the `runner` ones exist."""
 
         def register(fn: Callable) -> Callable:
+            if read_only and fn.__name__ != "read_thread":
+                return fn
             if scope is None or runner:
                 server.tool(annotations=annotations)(_hub_errors_to_agent(fn))
             return fn
@@ -194,7 +200,9 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         parts.append("## Posts\n\n" + ("\n\n".join(format_post(p) for p in posts) or "_No new posts._"))
         parts.append(format_orders(h.orders(thread=thread.id)))
         m = thread.meta
-        if m["status"] == "open" and m["awaiting"] in (agent, NOBODY):
+        if read_only:
+            parts.append("You can read this thread but not write to it.")
+        elif m["status"] == "open" and m["awaiting"] in (agent, NOBODY):
             parts.append(
                 f"**Your turn.** Write with `expected_revision={thread.revision}`, "
                 f"e.g. `reply(thread_id='{thread.id}', ..., hand_to=..., expected_revision={thread.revision})`."

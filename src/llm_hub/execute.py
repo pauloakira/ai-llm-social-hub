@@ -1,0 +1,855 @@
+"""`llm-hub order run`: carry out an approved work order with a coding agent, then check it.
+
+An order runs only when the human approved it. The hub then:
+
+1. makes a new git worktree and branch of the order's repository at its base branch, outside the repository
+   (`$LLM_HUB_HOME/worktrees/`);
+2. runs the order's agent there, headless and locked down: it may write only inside the worktree, it can't read the
+   rest of the home folder, and the only MCP server it gets is the hub's, read-only and scoped to the order's thread.
+   The turn and time budgets are enforced, and `llm-hub order stop` ends the run like `llm-hub run --stop`;
+3. commits whatever the agent changed (the agent itself has no git access), then runs the order's acceptance check
+   in the worktree itself. The agent's own claim of success never counts: only the check's exit code does;
+4. on a passed check, pushes the branch and opens a pull request with `gh` (the human merges); on a failed one,
+   keeps the branch and opens nothing;
+5. posts a run report to the thread and stores it on the order, and asks the other model, in a fresh session with
+   only the diff and the check, to review the change. The writer is never made to apply the review.
+
+Agents are driven through their one-shot CLIs (`claude -p --output-format stream-json`, `codex exec --json`) behind
+the small `ExecDriver` interface, so a richer connection (the Claude Agent SDK, `codex app-server`) can replace a
+driver later without touching the rest. See docs/work-orders.md for why.
+
+Progress is kept in <hub>/.state/orders/<W-0001>.json (and .log); a lock on <W-0001>.lock is held for the run's life.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .orders import AgentDef, WorkOrder, get_agent, normalize_order_id
+from .runner import (CLAUDE_PREFIXES, CODEX_PREFIXES, agent_env, codex_model_settings, find_claude, find_codex,
+                     kill_group)
+from .store import HUMAN, Hub, HubError, slugify
+
+DEFAULT_TURNS = 40
+DEFAULT_MINUTES = 30
+CHECK_TIMEOUT = 15 * 60  # seconds the acceptance check may take
+REVIEW_TIMEOUT = 10 * 60
+OUTPUT_TAIL = 4_000  # characters of the check's output kept in the report
+DIFF_LIMIT = 60_000  # characters of diff a reviewer gets
+REPORT_LIMIT = 30_000
+PROPOSED_NOTES = ("### Proposed memory notes\n\n"
+                  "_Reserved: notes the agent proposes for the repository's memory will go here. Not implemented yet._")
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
+# Keep the agent's tools from leaving caches in the worktree, where the hub's commit would pick them up.
+NO_CACHES = {"PYTHONDONTWRITEBYTECODE": "1"}
+
+PROMPT = """You are carrying out work order {oid} from LLM Hub thread {thread}. You are running unattended: nobody \
+reads this session or can answer questions.
+
+## Your instructions ({agent})
+
+{instructions}
+
+## The work order
+
+**{title}**
+
+{goal}
+
+**Done when:** {check_description}
+The hub will run this command in your folder after you finish, and only its exit code counts:
+
+```
+{check_command}
+```
+{files}
+## How this run works
+
+- Your working folder is {worktree}, a fresh git worktree on branch {branch}. You can read and change files only \
+there. You have no internet access, and git isn't available to you: the hub commits your changes when you finish.
+- Read the thread first with the hub's read_thread('{thread}') tool. It is the record of what was decided and why. \
+You can't post to it.
+- You have about {turns} turns and {minutes} minutes. Leave the folder in a state where the check can pass.
+- End with a short summary: what you changed and why, whether you ran the check and what it showed, and anything \
+left undone or uncertain. The hub puts it in the run report, marked as your own claim.
+"""
+
+REVIEW_PROMPT = """Review a code change made by another coding agent for LLM Hub work order {oid}: "{title}".
+
+The change was meant to achieve:
+
+{goal}
+
+Its acceptance check is `{check_command}` ({check_description}). The hub ran it after the change: {check_result}.
+
+Here is the change as a git diff{truncated}:
+
+```diff
+{diff}
+```
+
+Review only what this diff shows. List concrete problems, each tied to a file and line, a case that fails, or a \
+broken requirement: bugs, missed requirements from the goal, risky or needless changes, changes that weaken the \
+check. Say "No problems found." if there are none. Don't restate the diff or praise it. Keep it under 300 words. \
+Plain markdown; no tools."""
+
+
+# ---------- drivers: how to start, watch and read one agent's run ----------
+
+@dataclass
+class Outcome:
+    """What the agent's run produced, as far as its own output says."""
+
+    turns: int = 0
+    cost_usd: float | None = None
+    tokens: dict | None = None
+    summary: str = ""
+    error: str = ""
+    hit_turn_limit: bool = False
+
+
+class ExecDriver:
+    """One way of running a coding agent for a work order. A driver builds the command, turns its streamed output
+    into readable progress lines, counts steps for the turn budget, and reads the outcome. Drivers for a richer
+    connection (an SDK or an app server) implement the same four methods."""
+
+    model = ""
+    native_turn_limit = False  # True when the CLI enforces the turn budget itself
+
+    def __init__(self, exe: str | None):
+        self.exe = exe
+
+    def command(self, prompt: str, worktree: Path, mcp_cmd: list[str], max_turns: int) -> list[str]:
+        raise NotImplementedError
+
+    def env(self) -> dict[str, str]:
+        raise NotImplementedError
+
+    def progress(self, event: dict) -> str | None:
+        """A one-line, human-readable account of a streamed event, or None to skip it."""
+        return None
+
+    def steps(self, event: dict) -> int:
+        """How many budget turns this event uses (for CLIs without their own limit)."""
+        return 0
+
+    def outcome(self, events: list[dict]) -> Outcome:
+        raise NotImplementedError
+
+    def review_command(self) -> list[str]:
+        """A command that answers the prompt given on stdin with no tools, no MCP and nothing saved."""
+        raise NotImplementedError
+
+    def review_text(self, stdout: str) -> str:
+        """The answer in the output of `review_command`."""
+        return stdout.strip()
+
+    def login_problem(self) -> str | None:
+        from .runner import ClaudeAgent, CodexAgent
+
+        cls = ClaudeAgent if self.model == "claude" else CodexAgent
+        return cls(self.model, self.exe).login_problem()
+
+
+def claude_settings(worktree: Path) -> dict:
+    """Claude Code's OS sandbox for shell commands: write only the worktree, read nothing else in the home folder,
+    no network, and no way around it. Edit/Write/Read tools are kept to the working folder by acceptEdits mode, which
+    an unattended run can't widen (a permission prompt nobody answers is a refusal)."""
+    wt = str(worktree)
+    return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
+                        "filesystem": {"denyRead": ["~/"], "allowRead": [wt], "allowWrite": [wt]}}}
+
+
+class ClaudeExec(ExecDriver):
+    model = "claude"
+    native_turn_limit = True
+    TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "Bash")
+
+    def command(self, prompt, worktree, mcp_cmd, max_turns):
+        mcp = {"mcpServers": {"llm-hub": {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}
+        return [self.exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
+                "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
+                "--tools", ",".join(self.TOOLS), "--allowedTools", "mcp__llm-hub__read_thread",
+                "--permission-mode", "acceptEdits", "--setting-sources", "",
+                "--settings", json.dumps(claude_settings(worktree)),
+                "--max-turns", str(max_turns), "--no-session-persistence"]
+
+    def env(self):
+        return {**agent_env(CLAUDE_PREFIXES), **NO_CACHES, "MCP_CONNECTION_NONBLOCKING": "0"}
+
+    def progress(self, event):
+        if event.get("type") == "assistant":
+            for block in (event.get("message") or {}).get("content") or []:
+                if block.get("type") == "tool_use":
+                    inp = block.get("input") or {}
+                    detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or ""
+                    return f"{block.get('name')} {str(detail)[:160]}".strip()
+        if event.get("type") == "result":
+            return f"finished: {event.get('subtype')}"
+        return None
+
+    def outcome(self, events):
+        result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+        if result is None:
+            return Outcome(error="Claude ended without a result.")
+        subtype = result.get("subtype") or ""
+        return Outcome(turns=int(result.get("num_turns") or 0), cost_usd=result.get("total_cost_usd"),
+                       tokens=result.get("usage"), summary=str(result.get("result") or ""),
+                       error="" if subtype in ("success", "error_max_turns") else subtype,
+                       hit_turn_limit=subtype == "error_max_turns")
+
+    def review_command(self):
+        return [self.exe, "-p", "--tools", "", "--mcp-config", json.dumps({"mcpServers": {}}), "--strict-mcp-config",
+                "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence"]
+
+
+CODEX_PROFILE = "llm_hub_order"
+
+
+class CodexExec(ExecDriver):
+    model = "gpt"
+    STEP_ITEMS = ("command_execution", "file_change", "mcp_tool_call")
+
+    def _base(self, workdir: Path, readable: dict[str, str]) -> list[str]:
+        table = "{" + ", ".join(f"{json.dumps(k)}={json.dumps(v)}" for k, v in readable.items()) + "}"
+        cmd = [self.exe, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+               "-C", str(workdir),
+               "-c", f"permissions.{CODEX_PROFILE}.filesystem={table}",
+               "-c", f'default_permissions="{CODEX_PROFILE}"',
+               "-c", 'shell_environment_policy.inherit="core"',
+               "-c", "shell_environment_policy.set={" + ", ".join(f"{k}={json.dumps(v)}" for k, v in NO_CACHES.items()) + "}",
+               "-c", 'approval_policy="never"']
+        for key, value in codex_model_settings().items():
+            cmd += ["-c", f"{key}={json.dumps(value)}"]
+        return cmd
+
+    def command(self, prompt, worktree, mcp_cmd, max_turns):
+        # The profile lets the shell read system files (":minimal") and read and write the worktree, nothing else,
+        # with no network. --ignore-user-config keeps the user's other MCP servers out (codex app-server can't).
+        return [*self._base(worktree, {":minimal": "read", str(worktree): "write"}),
+                "-c", f"mcp_servers.llm-hub.command={json.dumps(mcp_cmd[0])}",
+                "-c", f"mcp_servers.llm-hub.args={json.dumps(mcp_cmd[1:])}", prompt]
+
+    def env(self):
+        return agent_env(CODEX_PREFIXES)
+
+    def progress(self, event):
+        item = event.get("item") or {}
+        if event.get("type") == "item.started" and item.get("type") == "command_execution":
+            return f"shell: {str(item.get('command'))[:160]}"
+        if event.get("type") == "item.completed" and item.get("type") == "file_change":
+            paths = [c.get("path") for c in item.get("changes") or []]
+            return f"edit: {', '.join(map(str, paths))[:160]}"
+        if event.get("type") == "item.completed" and item.get("type") == "mcp_tool_call":
+            return f"hub: {item.get('tool')}"
+        if event.get("type") in ("turn.completed", "turn.failed", "error"):
+            return f"finished: {event.get('type')}"
+        return None
+
+    def steps(self, event):
+        item = event.get("item") or {}
+        return 1 if event.get("type") == "item.completed" and item.get("type") in self.STEP_ITEMS else 0
+
+    def outcome(self, events):
+        steps = sum(self.steps(e) for e in events)
+        messages = [e["item"].get("text", "") for e in events
+                    if e.get("type") == "item.completed" and (e.get("item") or {}).get("type") == "agent_message"]
+        usage = next((e.get("usage") for e in reversed(events) if e.get("type") == "turn.completed"), None)
+        failed = next((e for e in reversed(events) if e.get("type") in ("turn.failed", "error")), None)
+        error = ""
+        if failed:
+            err = failed.get("error") or failed.get("message") or failed
+            error = (err.get("message") if isinstance(err, dict) else str(err))[:500]
+        elif usage is None:
+            error = "Codex ended without finishing its turn."
+        return Outcome(turns=steps, tokens=usage, summary=messages[-1] if messages else "", error=error)
+
+    def review_command(self):
+        # No MCP servers, and a sandbox that can read nothing but system files.
+        return [*self._base(no_files_dir(), {":minimal": "read"}), "-"]
+
+    def review_text(self, stdout):
+        events = []
+        for line in stdout.splitlines():
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+        return self.outcome(events).summary.strip()
+
+
+def no_files_dir() -> Path:
+    from .runner import no_files_dir as nf
+
+    return nf()
+
+
+def default_drivers() -> dict[str, ExecDriver]:
+    return {"claude": ClaudeExec(find_claude()), "gpt": CodexExec(find_codex())}
+
+
+# ---------- run state ----------
+
+@dataclass
+class OrderRun:
+    order: str
+    status: str = "running"  # running | done | stopped | failed
+    phase: str = "starting"  # starting | agent | check | pull request | review | finished
+    pid: int = 0
+    agent_pgid: int = 0
+    model: str = ""
+    worktree: str = ""
+    branch: str = ""
+    turns: int = 0
+    reason: str = ""
+    started: float = field(default_factory=time.time)
+    updated: float = field(default_factory=time.time)
+
+
+def runs_dir(hub_root: Path) -> Path:
+    return Path(hub_root) / ".state" / "orders"
+
+
+def state_path(hub_root: Path, oid: str) -> Path:
+    return runs_dir(hub_root) / f"{normalize_order_id(oid)}.json"
+
+
+def log_path(hub_root: Path, oid: str) -> Path:
+    return runs_dir(hub_root) / f"{normalize_order_id(oid)}.log"
+
+
+def lock_path(hub_root: Path, oid: str) -> Path:
+    return runs_dir(hub_root) / f"{normalize_order_id(oid)}.lock"
+
+
+def take_lock(hub_root: Path, oid: str) -> int | None:
+    path = lock_path(hub_root, oid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    return fd
+
+
+def runner_pid(hub_root: Path, oid: str) -> int | None:
+    """The PID of the run holding the order's lock (0 if unreadable), or None when no run is alive."""
+    try:
+        fd = os.open(lock_path(hub_root, oid), os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            text = os.read(fd, 32).decode(errors="replace").strip()
+            return int(text) if text.isdigit() else 0
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return None
+    finally:
+        os.close(fd)
+
+
+def save_state(hub_root: Path, state: OrderRun) -> None:
+    state.updated = time.time()
+    path = state_path(hub_root, state.order)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(asdict(state), indent=2))
+    os.replace(tmp, path)
+
+
+def load_state(hub_root: Path, oid: str) -> OrderRun | None:
+    """The order's latest run as it is now; a 'running' run whose process is gone reads as stopped."""
+    try:
+        data = json.loads(state_path(hub_root, oid).read_text())
+        state = OrderRun(**{k: v for k, v in data.items() if k in OrderRun.__dataclass_fields__})
+    except (OSError, ValueError, TypeError):
+        return None
+    if state.status == "running":
+        pid = runner_pid(hub_root, oid)
+        if pid is None:
+            if state.agent_pgid > 0:
+                kill_group(state.agent_pgid, grace=1.0)  # an agent left behind by a run that died
+            state.status, state.agent_pgid = "stopped", 0
+            state.reason = "The run ended unexpectedly. See its log."
+        else:
+            state.pid = pid
+    return state
+
+
+def stop(hub_root: Path, oid: str) -> bool:
+    """Ask a running order to stop: it ends the agent, records why, and opens no pull request."""
+    state = load_state(hub_root, oid)
+    if not state or state.status != "running" or state.pid <= 0:
+        return False
+    os.kill(state.pid, signal.SIGTERM)
+    return True
+
+
+# ---------- git ----------
+
+def git(*args: str, cwd: Path, check: bool = True, timeout: int = 120) -> str:
+    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                         env={**os.environ, **GIT_ENV})
+    if check and out.returncode != 0:
+        raise HubError(f"git {' '.join(args[:2])} failed: {(out.stderr or out.stdout).strip()[:500]}")
+    return out.stdout.strip()
+
+
+def default_branch(repo: Path) -> str:
+    ref = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", cwd=repo, check=False)
+    if ref.startswith("origin/"):
+        return ref.removeprefix("origin/")
+    head = git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=repo, check=False)
+    if not head:
+        raise HubError(f"{repo} has no default branch to start from. Set a base branch on the order.")
+    return head
+
+
+def base_ref(repo: Path, branch: str) -> str:
+    """The commit to start from: origin's copy of the branch when there is one (fetched first), else the local one."""
+    if git("remote", cwd=repo, check=False).split():
+        git("fetch", "--quiet", "origin", branch, cwd=repo, check=False, timeout=300)
+        if git("rev-parse", "--verify", "--quiet", f"origin/{branch}", cwd=repo, check=False):
+            return f"origin/{branch}"
+    if git("rev-parse", "--verify", "--quiet", branch, cwd=repo, check=False):
+        return branch
+    raise HubError(f"There's no branch {branch!r} in {repo}.")
+
+
+def worktrees_root() -> Path:
+    return Path(os.environ.get("LLM_HUB_HOME", "~/.llm-hub")).expanduser() / "worktrees"
+
+
+def worktree_path(repo: Path, order: WorkOrder) -> Path:
+    tag = hashlib.sha1(str(repo).encode()).hexdigest()[:8]
+    return worktrees_root() / f"{repo.name}-{tag}" / f"{order.id}-{slugify(order.title)[:40]}"
+
+
+def branch_name(order: WorkOrder) -> str:
+    return f"llm-hub/{order.id.lower()}-{slugify(order.title)[:40]}".rstrip("-")
+
+
+def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str]:
+    """A new worktree and branch for the order. Returns (path, branch, base branch, base commit)."""
+    if not git("rev-parse", "--is-inside-work-tree", cwd=repo, check=False) == "true":
+        raise HubError(f"{repo} isn't a git repository.")
+    base = order.base_branch or default_branch(repo)
+    ref = base_ref(repo, base)
+    branch = branch_name(order)
+    if git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo, check=False):
+        raise HubError(f"The branch {branch} already exists in {repo}. Delete it or rename the order.")
+    path = worktree_path(repo, order)
+    if path.exists():
+        raise HubError(f"{path} already exists. Remove it (git worktree remove) and run the order again.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), ref, cwd=repo)
+    return path.resolve(), branch, base, git("rev-parse", "HEAD", cwd=path)
+
+
+def commit_changes(worktree: Path, order: WorkOrder, model: str) -> bool:
+    """Commit everything the agent left in the worktree. Returns whether there was anything to commit."""
+    git("add", "-A", cwd=worktree)
+    if not git("status", "--porcelain", cwd=worktree):
+        return False
+    git("commit", "--quiet", "--no-verify", "-m", f"{order.title}\n\nLLM Hub work order {order.id} from thread "
+        f"{order.thread}, carried out by the {order.agent} agent ({model}).", cwd=worktree)
+    return True
+
+
+def out_of_scope(changed: list[str], patterns: list[str]) -> list[str]:
+    if not patterns:
+        return []
+    from fnmatch import fnmatch
+
+    def inside(path: str) -> bool:
+        return any(fnmatch(path, p) or path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/")
+                   for p in patterns)
+
+    return [p for p in changed if not inside(p)]
+
+
+# ---------- the run ----------
+
+@dataclass
+class Result:
+    """Everything the report says."""
+
+    status: str  # passed | failed
+    reason: str
+    stopped_by: str  # finished | turn budget | time budget | stopped | agent error | no changes | setup
+    outcome: Outcome = field(default_factory=Outcome)
+    diffstat: str = ""
+    changed: list[str] = field(default_factory=list)
+    check_exit: int | None = None
+    check_output: str = ""
+    pr_url: str | None = None
+    pr_note: str = ""
+
+
+def run_check(command: str, worktree: Path, timeout: int = CHECK_TIMEOUT) -> tuple[int, str]:
+    """The acceptance check, run by the hub in the worktree. The human approved this command with the order."""
+    try:
+        proc = subprocess.run(["/bin/sh", "-c", command], cwd=worktree, capture_output=True, text=True,
+                              timeout=timeout, env={**agent_env(), **GIT_ENV}, start_new_session=True)
+    except subprocess.TimeoutExpired as exc:
+        out = (exc.stdout or "") if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
+        return 124, f"{out}\n[llm-hub] The check took longer than {timeout // 60} minutes and was stopped."
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def open_pull_request(worktree: Path, order: WorkOrder, branch: str, base: str, report: str) -> str:
+    """Push the branch and open a pull request; returns its URL."""
+    git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=worktree, timeout=300)
+    body = (f"Work order **{order.id}** from LLM Hub thread **{order.thread}**"
+            + (f" (proposed in {order.proposed_in})" if order.proposed_in else "") + ".\n\n"
+            f"## Goal\n\n{order.goal}\n\n## Acceptance check\n\n{order.check.description}\n\n"
+            f"```\n{order.check.command}\n```\n\nThe hub ran it after the agent finished, and it passed.\n\n"
+            f"<details><summary>Run report</summary>\n\n{report}\n\n</details>\n")
+    out = subprocess.run(["gh", "pr", "create", "--base", base, "--head", branch, "--title", order.title,
+                          "--body", body], cwd=worktree, capture_output=True, text=True, timeout=120,
+                         env={**os.environ, **GIT_ENV})
+    if out.returncode != 0:
+        raise HubError(f"gh pr create failed: {(out.stderr or out.stdout).strip()[:500]}")
+    urls = re.findall(r"https://\S+/pull/\d+", out.stdout)
+    return urls[-1] if urls else out.stdout.strip()
+
+
+def format_report(order: WorkOrder, spec: AgentDef, model: str, result: Result, branch: str, base: str,
+                  worktree: Path | None) -> str:
+    verdict = {"passed": "✅ The acceptance check passed.", "failed": "❌ Not done."}[result.status]
+    o = result.outcome
+    usage = f"{o.turns} turns" if o.turns else ""
+    if o.cost_usd is not None:
+        usage += f", ${o.cost_usd:.2f}"
+    elif o.tokens:
+        total = sum(v for k, v in o.tokens.items() if k in ("input_tokens", "output_tokens") and isinstance(v, int))
+        usage += f", {total:,} tokens" if total else ""
+    lines = [f"**Run report for {order.id} · {order.title}** (written by LLM Hub, not by the agent)", "",
+             f"- **Result:** {verdict} {result.reason}".rstrip(),
+             f"- **Why it stopped:** {result.stopped_by}",
+             f"- **Agent:** {spec.name} ({model})" + (f" · {usage.strip(', ')}" if usage.strip(", ") else ""),
+             f"- **Branch:** `{branch}` from `{base}`" if branch else "- **Branch:** none"]
+    if worktree:
+        lines.append(f"- **Worktree:** `{worktree}`")
+    if result.pr_url:
+        lines.append(f"- **Pull request:** {result.pr_url}")
+    elif result.pr_note:
+        lines.append(f"- **Pull request:** {result.pr_note}")
+    lines += ["", "### What changed", "", f"```\n{result.diffstat}\n```" if result.diffstat else "_Nothing._"]
+    if strays := out_of_scope(result.changed, order.files):
+        lines += ["", "Changed outside the order's files in scope: " + ", ".join(f"`{p}`" for p in strays)]
+    lines += ["", "### Acceptance check", ""]
+    if result.check_exit is None:
+        lines.append("_Not run._")
+    else:
+        tail = result.check_output[-OUTPUT_TAIL:].strip()
+        lines += [f"`{order.check.command}` exited with {result.check_exit}.", "",
+                  f"```\n{tail}\n```" if tail else "_No output._"]
+    if o.summary.strip():
+        quoted = "\n".join(f"> {line}" for line in o.summary.strip()[:6_000].splitlines())
+        lines += ["", "### The agent's own summary (its claim, not checked)", "", quoted]
+    if o.error:
+        lines += ["", f"Agent error: {o.error}"]
+    lines += ["", PROPOSED_NOTES]
+    text = "\n".join(lines)
+    return text if len(text) <= REPORT_LIMIT else text[:REPORT_LIMIT] + "\n\n_(report cut to fit)_"
+
+
+def post_to_thread(hub: Hub, thread_id: str, author: str, body: str, post_type: str = "note"):
+    """Post a hub-written message on the order's thread, handing the turn to the human. The hub writes it, so it
+    isn't held to the agents' turn rules; the post says it was written by LLM Hub."""
+    with hub._lock():
+        thread = hub.get(thread_id)
+        post, _ = hub._append_post(thread, author, body, HUMAN, post_type, None)
+    return post
+
+
+def review(driver: ExecDriver, order: WorkOrder, diff: str, result: Result, log) -> str | None:
+    """The other model's review of the change, in a fresh session with only the diff and the check."""
+    truncated = len(diff) > DIFF_LIMIT
+    prompt = REVIEW_PROMPT.format(
+        oid=order.id, title=order.title, goal=order.goal, check_command=order.check.command,
+        check_description=order.check.description,
+        check_result="it passed" if result.check_exit == 0 else f"it failed (exit {result.check_exit})",
+        truncated=" (cut to fit)" if truncated else "", diff=diff[:DIFF_LIMIT])
+    try:
+        proc = subprocess.run(driver.review_command(), input=prompt, capture_output=True, text=True,
+                              timeout=REVIEW_TIMEOUT, env=driver.env(), cwd=no_files_dir(), start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"review failed: {exc}")
+        return None
+    if proc.returncode != 0:
+        log(f"review failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
+        return None
+    return driver.review_text(proc.stdout) or None
+
+
+def run_order(
+    hub_root: Path,
+    order_id: str,
+    *,
+    mcp_command: str,
+    drivers: dict[str, ExecDriver] | None = None,
+    open_pr: bool = True,
+    reviewer: bool = True,
+    on_change: Callable[[OrderRun], None] | None = None,
+) -> OrderRun:
+    """Run an approved work order to the end. Refuses any other status."""
+    hub = Hub(hub_root)
+    order = hub.order(order_id)
+    oid = order.id
+    if order.status != "approved":
+        raise HubError(f"{oid} is {order.status}; only an approved work order can run.")
+    drivers = drivers or default_drivers()
+    spec = get_agent(hub.root, order.agent)
+    driver = drivers.get(spec.model)
+    if driver is None or not driver.exe:
+        raise HubError(f"The {spec.model} CLI isn't installed, so the {spec.name} agent can't run.")
+    if problem := driver.login_problem():
+        raise HubError(problem)
+    if not order.repository or not Path(order.repository).is_dir():
+        raise HubError(f"{oid} has no repository folder to work in ({order.repository}).")
+    lock = take_lock(hub.root, oid)
+    if lock is None:
+        raise HubError(f"{oid} is already running.")
+    try:
+        return _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change)
+    finally:
+        os.close(lock)
+
+
+def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change) -> OrderRun:
+    oid = order.id
+    state = OrderRun(order=oid, pid=os.getpid(), model=spec.model)
+    stopping = [False]
+    child: list[subprocess.Popen] = []
+
+    def update(**changes) -> None:
+        for key, value in changes.items():
+            setattr(state, key, value)
+        save_state(hub.root, state)
+        if on_change:
+            on_change(state)
+
+    def on_term(signum, frame):  # noqa: ARG001
+        stopping[0] = True
+        for proc in child:
+            kill_group(proc.pid)
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    logf = log_path(hub.root, oid).open("a")
+
+    def log(text: str) -> None:
+        logf.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+        logf.flush()
+
+    repo = Path(order.repository)
+    turns = order.budget.turns or spec.max_turns or DEFAULT_TURNS
+    minutes = order.budget.minutes or spec.max_minutes or DEFAULT_MINUTES
+    worktree: Path | None = None
+    branch = base = ""
+    result: Result
+    try:
+        update()
+        log(f"--- {oid} · {order.title} · agent {spec.name} ({spec.model}) · {turns} turns, {minutes} minutes ---")
+        worktree, branch, base, base_commit = make_worktree(repo, order)
+        log(f"worktree {worktree} on {branch} from {base} ({base_commit[:10]})")
+        order = hub.update_order(oid, status="running", extra={"run": {
+            "branch": branch, "base": base, "base_commit": base_commit, "worktree": str(worktree),
+            "model": spec.model, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}})
+        update(phase="agent", worktree=str(worktree), branch=branch)
+
+        prompt = PROMPT.format(
+            oid=oid, thread=order.thread, agent=spec.name, instructions=spec.instructions, title=order.title,
+            goal=order.goal, check_description=order.check.description, check_command=order.check.command,
+            files=("\n**Files in scope:** " + ", ".join(f"`{f}`" for f in order.files) + "\n") if order.files else "",
+            worktree=worktree, branch=branch, turns=turns, minutes=minutes)
+        mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", spec.model, "--thread", order.thread,
+                   "--read-only"]
+        events, stopped_by = _run_agent(driver, prompt, worktree, mcp_cmd, turns, minutes * 60, stopping, child,
+                                        log, lambda n: update(turns=n, agent_pgid=state.agent_pgid))
+        update(agent_pgid=0)
+        outcome = driver.outcome(events)
+        if not driver.native_turn_limit:
+            outcome.turns = min(outcome.turns, turns) if stopped_by == "turn budget" else outcome.turns
+        if outcome.hit_turn_limit:
+            stopped_by = "turn budget"
+        if stopped_by == "finished" and outcome.error:
+            stopped_by = "agent error"
+        update(turns=outcome.turns)
+
+        changed = commit_changes(worktree, order, spec.model)
+        diffstat = git("diff", "--stat", base_commit, "HEAD", cwd=worktree) if changed else ""
+        names = git("diff", "--name-only", base_commit, "HEAD", cwd=worktree).splitlines() if changed else []
+        result = Result(status="failed", reason="", stopped_by=stopped_by, outcome=outcome, diffstat=diffstat,
+                        changed=names)
+        if stopped_by == "stopped":
+            result.reason = "You stopped the run, so the check didn't run."
+        elif not changed:
+            result.stopped_by = stopped_by if stopped_by != "finished" else "no changes"
+            result.reason = "The agent made no changes."
+        else:
+            update(phase="check")
+            log(f"check: {order.check.command}")
+            code, output = run_check(order.check.command, worktree)
+            result.check_exit, result.check_output = code, output
+            log(f"check exited {code}")
+            result.status = "passed" if code == 0 else "failed"
+            result.reason = "" if code == 0 else f"The acceptance check failed (exit {code})."
+    except HubError as exc:
+        log(f"error: {exc}")
+        result = Result(status="failed", reason=str(exc), stopped_by="setup")
+        if order.status == "approved":  # nothing ran: record it as a failed run, never back to approved
+            order = hub.update_order(oid, status="running")
+    except Exception as exc:  # noqa: BLE001 - always record the end of a run
+        log(f"error: {exc!r}")
+        result = Result(status="failed", reason=f"The run failed: {exc}", stopped_by="setup")
+        if hub.order(oid).status == "approved":
+            hub.update_order(oid, status="running")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    # Record the result, then the pull request, then the report (which links the pull request).
+    order = hub.update_order(oid, status=result.status)
+    report = format_report(order, spec, spec.model, result, branch, base, worktree)
+    if result.status == "passed":
+        if not open_pr:
+            result.pr_note = "not opened (run with --no-pr)."
+        elif stopping[0]:
+            result.pr_note = "not opened (the run was stopped)."
+        else:
+            update(phase="pull request")
+            try:
+                result.pr_url = open_pull_request(worktree, order, branch, base, report)
+                log(f"pull request: {result.pr_url}")
+            except (HubError, OSError, subprocess.TimeoutExpired) as exc:
+                result.pr_note = f"couldn't be opened: {exc}"
+                log(f"pull request failed: {exc}")
+    elif branch:
+        result.pr_note = "not opened, because the check didn't pass. The branch is kept."
+    report = format_report(order, spec, spec.model, result, branch, base, worktree)
+    order = hub.update_order(oid, report=report, pr_url=result.pr_url,
+                             status="pr_opened" if result.pr_url else None)
+    try:
+        post_to_thread(hub, order.thread, spec.model, report)
+    except (HubError, OSError) as exc:
+        log(f"couldn't post the report to {order.thread}: {exc}")
+
+    other = next((d for name, d in drivers.items() if name != spec.model and d.exe), None)
+    if reviewer and other and result.changed and not stopping[0]:
+        update(phase="review")
+        diff = git("diff", f"{order.extra['run']['base_commit']}", "HEAD", cwd=worktree)
+        log(f"review by {other.model}")
+        text = review(other, order, diff, result, log)
+        if text:
+            body = (f"**Review of {order.id} · {order.title}** by {other.model}, in a fresh session given only the "
+                    f"diff and the acceptance check. The writer isn't bound to apply it.\n\n{text}")
+            try:
+                post = post_to_thread(hub, order.thread, other.model, body, "critique")
+                hub.update_order(oid, extra={"review": {"by": other.model, "post": post.id}})
+            except (HubError, OSError) as exc:
+                log(f"couldn't post the review: {exc}")
+
+    final = {"passed": "done", "failed": "failed"}[result.status] if not stopping[0] else "stopped"
+    update(status=final, phase="finished", agent_pgid=0,
+           reason=(result.pr_url or result.reason or "The acceptance check passed.") if final != "stopped"
+           else "Stopped. The branch and worktree are kept.")
+    log(f"--- {final}: {state.reason} ---")
+    logf.close()
+    return state
+
+
+def _run_agent(driver: ExecDriver, prompt: str, worktree: Path, mcp_cmd: list[str], turns: int, seconds: int,
+               stopping: list[bool], child: list, log, on_turns) -> tuple[list[dict], str]:
+    """Run the agent until it ends, uses its budget or is stopped. Returns its events and why it ended."""
+    events: list[dict] = []
+    proc = subprocess.Popen(driver.command(prompt, worktree, mcp_cmd, turns), cwd=worktree,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True, env=driver.env())
+    child[:] = [proc]
+    on_turns(0)
+    deadline = time.monotonic() + seconds
+    steps, why = 0, "finished"
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ)
+    while True:
+        if stopping[0]:
+            why = "stopped"
+            break
+        if time.monotonic() > deadline:
+            why = "time budget"
+            break
+        if not sel.select(timeout=0.5):
+            if proc.poll() is not None:
+                break
+            continue
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                break
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            if line.strip():
+                log(f"  {line.strip()[:300]}")
+            continue
+        events.append(event)
+        if text := driver.progress(event):
+            log(f"  {text}")
+        if not driver.native_turn_limit:
+            steps += driver.steps(event)
+            on_turns(steps)
+            if steps >= turns:
+                why = "turn budget"
+                break
+    sel.close()
+    if proc.poll() is None:
+        kill_group(proc.pid)
+    proc.wait()
+    if why == "stopped" or stopping[0]:
+        why = "stopped"
+    log(f"agent ended: {why}")
+    return events, why
+
+
+def start_detached(command: str, hub_root: Path, oid: str, *, open_pr: bool = True, wait: float = 15.0) -> int:
+    """Start `llm-hub order run` in the background (used by the app) and wait until it holds the order's lock."""
+    oid = normalize_order_id(oid)
+    args = [command, "--root", str(hub_root), "order", "run", oid]
+    if not open_pr:
+        args.append("--no-pr")
+    log = log_path(hub_root, oid)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("ab") as fh:
+        offset = fh.tell()
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                start_new_session=True, close_fds=True)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if runner_pid(hub_root, oid) == proc.pid:
+            break
+        if proc.poll() is not None:
+            with log.open("rb") as fh:
+                fh.seek(offset)
+                lines = [line.strip() for line in fh.read().decode(errors="replace").splitlines() if line.strip()]
+            raise HubError(lines[-1].removeprefix("error: ") if lines else "The run didn't start. See its log.")
+        time.sleep(0.05)
+    return proc.pid
