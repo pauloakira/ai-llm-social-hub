@@ -39,7 +39,7 @@ If you leave with unsaved changes, the app asks first.
 ## Delete an agent
 
 1. Select **Agents**, then the agent, then **Delete**.
-2. Read the warning. If open work orders use the agent, it says what they'll use instead: the copy for all projects or the built-in agent with the same name, or nothing, in which case they can't run until you choose another agent.
+2. Read the warning. If open work orders use the agent, it says what they'll use instead: the copy for all projects or the built-in agent with the same name, or nothing, in which case they can't run until you choose another agent. Approved orders that use it need approval again.
 3. Select **Delete**.
 
 Deleting your copy of `default` brings the built-in one back. The built-in agent itself can't be deleted.
@@ -50,7 +50,9 @@ A file with a mistake shows in red in the list, with the reason. Select it, fix 
 
 ## Changing an agent after approving an order
 
-An approved order records the agent's name, not its instructions or model. If you change the agent's instructions or **Runs on** after approving an order, the run uses the agent as it is when the run starts. To be sure an order runs with what you approved, don't change its agent until the order has run.
+An approved order runs only with the agent you approved it with. If you change the agent's **Runs on**, instructions, **Max turns** or **Max minutes**, or save a copy that takes over from it, approved orders that use it need approval again. Before saving or deleting, the app says how many approved orders that affects. Changing only the description or default folder, or reformatting the file, doesn't.
+
+To run such an order, open it on its thread and select **Approve again**.
 
 ## Related pages
 

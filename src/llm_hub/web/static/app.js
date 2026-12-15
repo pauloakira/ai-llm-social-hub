@@ -1451,8 +1451,12 @@ async function saveAgent(target) {
   const ed = state.agentEditor;
   const { instructions, ...fields } = ed.form;
   const file = ed.file;
-  if (file?.source === "built-in" && !confirm(`This saves your own copy of the built-in agent for ${AGENT_PLACES[target]}. It replaces the built-in one until you delete it.`)) return;
-  if (file?.source === "project" && target === "user" && !confirm("This moves the agent from this project to all your projects: its file leaves this project's folder.")) return;
+  const approved = ed.detail?.usage?.approved || 0;
+  const rebinds = file && approved && agentRunChanges(file, ed.form, target);
+  const needAgain = rebinds ? ` ${approved} approved work order${approved === 1 ? " uses" : "s use"} this agent and will need approval again before ${approved === 1 ? "it runs" : "they run"}.` : "";
+  if (file?.source === "built-in" && !confirm(`This saves your own copy of the built-in agent for ${AGENT_PLACES[target]}. It replaces the built-in one until you delete it.${needAgain}`)) return;
+  else if (file?.source === "project" && target === "user" && !confirm(`This moves the agent from this project to all your projects: its file leaves this project's folder.${needAgain}`)) return;
+  else if (needAgain && file?.source === target && !confirm(`Save ${ed.selected.name}?${needAgain}`)) return;
   try {
     const detail = file
       ? await api(`/api/agents/${encodeURIComponent(ed.selected.name)}`, { method: "POST",
@@ -1470,6 +1474,20 @@ async function saveAgent(target) {
   }
 }
 
+// Whether saving this form changes how orders using the agent run (what an approval is bound to: name, model,
+// instructions and limits, ignoring trailing spaces and extra blank lines), for the agent in effect.
+function agentRunChanges(file, form, target) {
+  const tidy = (t) => String(t || "").trim().split("\n").map((l) => l.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n");
+  const num = (v) => (v === undefined || v === null || String(v).trim() === "" ? "" : String(Number(v)));
+  const before = file.fields || {};
+  const differs = form.name !== before.name || form.model !== before.model || tidy(form.instructions) !== tidy(file.instructions)
+    || num(form.max_turns) !== num(before.max_turns) || num(form.max_minutes) !== num(before.max_minutes);
+  if (!differs) return false;
+  const rank = { project: 0, user: 1, "built-in": 2 };
+  const inEffect = (state.agentEditor.detail?.files || []).find((f) => f.in_effect);
+  return file.in_effect || (inEffect ? rank[target] <= rank[inEffect.source] : true);
+}
+
 function deleteAgent() {
   state.workAgents = null;
   const ed = state.agentEditor;
@@ -1482,6 +1500,8 @@ function deleteAgent() {
   if (open) lines.push(h("div", { class: "banner warn" }, `${open} open work order${open === 1 ? " uses" : "s use"} ${name}. ` +
     (fallback ? `${they}'ll get ${other} instead.` : `${they} can't run until you choose another agent, or make this one again.`)));
   if (fallback && !open) lines.push(h("p", {}, `${other.charAt(0).toUpperCase() + other.slice(1)} takes over again.`));
+  const approved = ed.detail?.usage?.approved || 0;
+  if (approved && ed.file?.in_effect) lines.push(h("p", {}, `${approved} approved work order${approved === 1 ? " uses" : "s use"} this agent and will need approval again before ${approved === 1 ? "it runs" : "they run"}.`));
   const error = h("div", { class: "error-text", role: "alert" });
   dialog(`Delete ${name}?`, `This deletes its file for ${AGENT_PLACES[source]}. You can't undo it here.`,
     h("div", {}, lines, error),
