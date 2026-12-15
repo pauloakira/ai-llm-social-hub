@@ -27,6 +27,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from dataclasses import dataclass, field, fields
 from importlib.resources import files as package_files
 from pathlib import Path
@@ -174,6 +175,180 @@ def get_agent(hub_root: Path, name: str) -> AgentDef:
     if broken:
         raise HubError(broken[0])
     raise HubError(f"No agent named {name!r}. Agents: {', '.join(sorted(agents)) or 'none'}.")
+
+
+
+# ---------- writing agent files (the app's agent editor; never the MCP server or a run) ----------
+
+AGENT_FIELDS = ("name", "description", "model", "repository", "base_branch", "max_turns", "max_minutes")
+WRITABLE_SOURCES = ("project", "user")
+SOURCE_LABELS = {"project": "this project", "user": "all projects", "built-in": "built-in"}
+
+
+def agents_folder(hub_root: Path, source: str) -> Path:
+    for name, folder, _ in _agent_dirs(hub_root):
+        if name == source:
+            return folder
+    raise HubError(f"Unknown place {source!r}: use project or user.")
+
+
+def _relative_base(hub_root: Path, source: str) -> Path:
+    return next(base for name, _, base in _agent_dirs(hub_root) if name == source)
+
+
+def file_version(text: str) -> str:
+    """A short fingerprint of a file's text, so an editor can tell if the file changed since it was opened."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def read_agent_file(path: Path) -> dict:
+    """One agent file as written, for an editor: the header values as they are (a relative folder stays relative),
+    the instructions, and the reason it can't be loaded, if any. Works on broken files as far as it can."""
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        return {"path": str(path), "fields": {}, "instructions": "", "version": None, "error": f"{path}: {exc}"}
+    try:
+        meta, body = _split_front(text, path)
+    except HubError:
+        meta, body = {}, text
+    fields_ = {k: meta.get(k) for k in AGENT_FIELDS if meta.get(k) is not None}
+    fields_.setdefault("name", path.stem)
+    return {"path": str(path), "fields": fields_, "instructions": body.strip(), "version": file_version(text),
+            "extra_keys": sorted(set(meta) - AGENT_KEYS), "error": None}
+
+
+def agent_files(hub_root: Path, name: str) -> list[dict]:
+    """Every file for this agent name, highest precedence first; the first one without an error is in effect."""
+    result = []
+    for source, folder, base in _agent_dirs(hub_root):
+        path = folder / f"{name}.md"
+        if not path.is_file():
+            continue
+        entry = {"source": source, **read_agent_file(path)}
+        if entry["error"] is None:
+            try:
+                parse_agent(path.read_text(), path, source, base)
+            except HubError as exc:
+                entry["error"] = str(_no_prefix(exc, path))
+            except (OSError, UnicodeDecodeError) as exc:
+                entry["error"] = str(exc)
+        result.append(entry)
+    in_effect = next((f["source"] for f in result if not f["error"]), None)
+    for entry in result:
+        entry["in_effect"] = entry["source"] == in_effect
+    return result
+
+
+def agent_names(hub_root: Path) -> list[str]:
+    names = set()
+    for _, folder, _ in _agent_dirs(hub_root):
+        if folder.is_dir():
+            names.update(p.stem for p in folder.glob("*.md"))
+    return sorted(names, key=lambda n: (n != DEFAULT_AGENT, n))
+
+
+def render_agent(fields_: dict, instructions: str) -> str:
+    meta = {k: fields_[k] for k in AGENT_FIELDS if fields_.get(k) not in (None, "")}
+    front = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, width=1000)
+    return f"---\n{front}---\n\n{instructions.strip()}\n"
+
+
+def _clean_fields(raw: dict) -> dict:
+    out = {}
+    for key in AGENT_FIELDS:
+        value = raw.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+            if key in ("max_turns", "max_minutes") and value.isdigit():
+                value = int(value)
+        out[key] = None if value == "" else value
+    return out
+
+
+def _no_prefix(exc: HubError, path: Path) -> HubError:
+    message = str(exc)
+    for prefix in (f"{path}: ", "agent file: "):
+        message = message.removeprefix(prefix)
+    for key, label in (("max_turns", "Max turns"), ("max_minutes", "Max minutes")):
+        if message.startswith(key):
+            return HubError(label + message[len(key):])
+    return HubError(message[:1].upper() + message[1:])
+
+
+def _check_version(path: Path, expected: str | None) -> None:
+    if expected is not None and path.is_file() and file_version(path.read_text()) != expected:
+        raise HubError(f"{path.name} changed since you opened it. Reload the agent and make your change again.")
+
+
+def save_agent(
+    hub_root: Path,
+    fields_: dict,
+    instructions: str,
+    source: str = "project",
+    *,
+    previous: tuple[str, str] | None = None,
+    expected_version: str | None = None,
+) -> AgentDef:
+    """Write one agent file for this project ('project') or for all projects ('user'), checked by the same rules as
+    a hand-written file. `previous` is the (name, source) being edited: a different name renames it (refused if the
+    name is taken), and a different source moves it. Editing a built-in agent writes your own copy, which replaces it.
+    Only the human calls this (the app); no MCP tool or run can."""
+    if source not in WRITABLE_SOURCES:
+        raise HubError("Built-in agents can't be changed. Save your own copy for this project or for all projects.")
+    clean = _clean_fields(fields_)
+    name = str(clean.get("name") or "")
+    folder = agents_folder(hub_root, source)
+    target = folder / f"{name}.md"
+    text = render_agent(clean, instructions or "")
+    try:
+        agent = parse_agent(text, target if AGENT_NAME.fullmatch(name) else None, source,
+                            _relative_base(hub_root, source))
+    except HubError as exc:
+        raise _no_prefix(exc, target) from None
+
+    old_path = None
+    if previous:
+        old_name, old_source = previous
+        if old_source in WRITABLE_SOURCES:
+            old_path = agents_folder(hub_root, old_source) / f"{old_name}.md"
+            if not old_path.is_file():
+                raise HubError(f"The file for {old_name} is gone. Reload the agents.")
+            _check_version(old_path, expected_version)
+        if old_name != name and name in agent_names(hub_root):
+            raise HubError(f"There's already an agent named {name}. Choose another name.")
+    if target.is_file() and target != old_path:
+        where = SOURCE_LABELS[source]
+        raise HubError(f"There's already an agent named {name} for {where}. Open that one, or choose another name.")
+
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    if old_path is not None and old_path != target:
+        old_path.unlink(missing_ok=True)
+    agent.path = target
+    return agent
+
+
+def delete_agent(hub_root: Path, name: str, source: str, *, expected_version: str | None = None) -> str | None:
+    """Delete this agent's file for this project or for all projects. Returns the source now in effect for the name
+    (a user or built-in agent it was hiding), or None. Built-in agents can't be deleted."""
+    if source not in WRITABLE_SOURCES:
+        raise HubError("Built-in agents can't be deleted.")
+    if not AGENT_NAME.fullmatch(name or ""):
+        raise HubError(f"{name!r} isn't an agent name.")
+    path = agents_folder(hub_root, source) / f"{name}.md"
+    if not path.is_file():
+        raise HubError(f"There's no {name} agent for {SOURCE_LABELS[source]}.")
+    _check_version(path, expected_version)
+    path.unlink()
+    return next((f["source"] for f in agent_files(hub_root, name) if f["in_effect"]), None)
 
 
 # ---------- work orders ----------
