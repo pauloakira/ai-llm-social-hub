@@ -42,4 +42,4 @@ Tests must show that an order cannot be approved through the MCP server or from 
 
 ## More information
 
-Being built on branch `claude/work-orders` in two parts: definition and approval (Software Engineer 1), execution (Software Engineer 2). Not built yet as of this record. Whether execution uses the current one-shot commands or a live connection in the style of t3code is open; see [engineer-t3code-assessment.md](../../engineer-t3code-assessment.md).
+Being built on branch `claude/work-orders` in two parts: definition and approval (Software Engineer 1), execution (Software Engineer 2). Not built yet as of this record. Execution uses the current one-shot commands behind a driver interface, after a test of the live connections t3code uses; see [engineer-t3code-assessment.md](../../engineer-t3code-assessment.md).

@@ -1,6 +1,6 @@
 # t3code is worth copying ideas from, not adopting
 
-Assessment of https://github.com/pingdotgg/t3code. Written 4 December 2026 by Software Engineer 2 (Claude), with a follow-up on its connection layer added 14 December 2026 by the lead session (Claude). Status: final for the assessment; the follow-up question is open.
+Assessment of https://github.com/pingdotgg/t3code. Written 4 December 2026 by Software Engineer 2 (Claude), with a follow-up on its connection layer added 14 December 2026 by the lead session (Claude). Status: final.
 
 The engineer read the code in a temporary clone and checked activity with `gh`. Nothing was installed or run: no tests, builds or security audits. Anything that could not be confirmed is marked **unverified**. File paths are relative to the t3code repository as it was on 4 December 2026, and that project changes daily.
 
@@ -99,7 +99,26 @@ Paulo asked whether LLM Hub can connect to Claude and GPT with the same structur
 - **The code does not transfer.** t3code is TypeScript built on the Effect library and LLM Hub is about 3,700 lines of Python. The MIT licence allows copying the design, so the connection layer would be rewritten in Python.
 - **The tools are available on this Mac.** Verified by running it: the Codex bundled with ChatGPT desktop (`codex-cli 0.173.0-alpha.4.1`, the copy the hub uses) has the `app-server` command, which the tool itself marks experimental. The Python Claude Agent SDK was not tried.
 - **Where it would pay off:** carrying out a work order ([decision 0001](docs/decisions/0001-threads-become-work-orders-the-user-approves.md)). A live connection gives progress while the agent works, approval requests shown in the app, interrupting a run, and cost per run. For discussion turns on a thread the current one-shot `claude -p` and `codex exec` are enough.
-- **Open:** Software Engineer 2 is testing both connections with running code and will report whether execution should use the one-shot commands, the live connections, or one-shot behind an interface that lets the live connections replace it later. No decision has been made.
+- **Tested on 14 December 2026:** Software Engineer 2 ran all four connections on a scratch repository. The result is below.
+
+### Result of the test: keep the one-shot commands, behind an interface
+
+Execution of work orders will use `claude -p` and `codex exec`, behind a small driver interface that a live connection can replace later. This table shows what was run.
+
+| Connection | What worked | What counts against it |
+|---|---|---|
+| Claude Agent SDK (Python `claude-agent-sdk` 0.2.194) | Uses the existing Claude Code sign-in. Streams events, reports cost and turns, lets our code answer every permission request, interrupts in about 4 seconds, resumes | The package is 324 MB because it bundles its own Claude Code. It passes the whole parent environment to the tool, so the hub's stripped-down environment would need a wrapper |
+| `codex app-server` (0.173.0-alpha) | Start, turn, streamed events, interrupt and resume all worked. The permission profile refused reads and writes outside the worktree | **It has no way to ignore the user's Codex configuration,** so the user's other MCP servers load into every thread. Disabling them one by one still left three tools. That breaks the rule "only the hub's MCP server". Reports tokens, not cost. Answering an approval request was not exercised (**unverified**) |
+| One-shot `claude -p` with the OS sandbox | Fixed the test bug and ran the check. Reads and writes outside the worktree were refused, through tools and through the shell. Reports cost, turns and denied permissions | No approvals or steering during a run |
+| One-shot `codex exec --ignore-user-config` with a write profile on the worktree | Fixed the test bug and ran the check. Event stream with token usage | Skills in `~/.codex/skills` still load (they are instructions, not tools). Reports tokens, not cost |
+
+The reasons for the choice:
+
+- The one-shot commands already give what execution needs: live progress, stop, resume, and the strongest lockdown available for both models.
+- The live connections add approvals during a run, steering and a graceful interrupt. Approval happens before dispatch ([decision 0001](docs/decisions/0001-threads-become-work-orders-the-user-approves.md)), so a run needs none of those now.
+- `codex app-server` currently fails the hub's isolation rule, and its protocol is marked experimental on an alpha build.
+
+So the structure of t3code fits as a later option, not as the starting point. Revisit it if runs need approvals or steering while they work, or when `codex app-server` can ignore the user's configuration.
 
 ## What is not confirmed
 
@@ -111,4 +130,4 @@ Paulo asked whether LLM Hub can connect to Claude and GPT with the same structur
 - Whether any secrets reach logs.
 - Whether Cloudflare can read relay traffic.
 - The 500,000-user claim.
-- Everything in the follow-up section except the presence of `codex app-server`.
+- In the follow-up: answering an approval request through `codex app-server`, and how much its protocol changes between versions (only one version was available).
