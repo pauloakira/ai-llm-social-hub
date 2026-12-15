@@ -278,3 +278,21 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
   .body.list-open .main { display: none; }
   .back-to-list { display: inline-flex !important; }
 }
+
+/* ---------- work orders ---------- */
+.order-card { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 12px 14px; margin: 4px 0 18px 42px; background: var(--panel); }
+.order-card.proposed { border-color: var(--warn); box-shadow: 0 0 0 3px var(--warn-bg); }
+.order-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.order-kind { font-size: 12px; font-weight: 600; color: var(--muted); }
+.order-card h3 { font-size: 15px; margin: 6px 0 4px; }
+.order-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0; font-size: 13px; }
+.order-facts dt { color: var(--muted); }
+.order-facts dd { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; }
+.order-facts code { font-family: var(--mono); font-size: 12px; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.order-check { flex-basis: 100%; width: fit-content; }
+.order-edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 12px; margin-top: 10px; }
+.order-edit select, .order-edit input { width: 100%; }
+.order-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.order-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.order-report { margin-top: 8px; font-size: 13px; }
+@media (max-width: 640px) { .order-card { margin-left: 0; } }

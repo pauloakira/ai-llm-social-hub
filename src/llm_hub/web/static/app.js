@@ -127,6 +127,8 @@ const state = {
   view: "thread",       // thread | health
   drafts: {},           // thread id -> { body, handTo, type, re }
   contextOpen: {},      // thread id -> whether its background is expanded
+  workAgents: null,     // the agents a work order can use (loaded when first needed)
+  orderDrafts: {},      // work order id -> { agent, repository, base_branch } edited before approving
   chatContext: {},      // thread id -> briefs a run gets from the chats that started it (GET .../chat-context)
   health: null,
   healthLoading: false,
@@ -479,10 +481,15 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   if (thread.summary) {
     body.push(h("section", { class: "summary" }, h("h2", {}, `Summary${thread.summary_by ? ` · by ${nameOf(thread.summary_by)}` : ""}`), markdown(thread.summary)));
   }
+  const ordersByPost = {};
+  for (const order of thread.orders || []) (ordersByPost[order.proposed_in] ||= []).push(order);
+  const placed = new Set();
   for (const post of thread.posts) {
     if (post.id === thread.first_unread && post.id !== thread.posts[0].id) body.push(h("div", { class: "new-divider" }, "New"));
     body.push(renderPost(post, thread));
+    for (const order of ordersByPost[post.id] || []) { body.push(renderOrder(order, thread)); placed.add(order.id); }
   }
+  for (const order of thread.orders || []) if (!placed.has(order.id)) body.push(renderOrder(order, thread));
   if (thread.status === "open" && thread.awaiting !== "human" && thread.awaiting !== "none") {
     const who = nameOf(thread.awaiting);
     body.push(h("div", { class: "next-up" }, h("div", { class: `avatar ${thread.awaiting}` }, who.charAt(0)),
@@ -614,6 +621,115 @@ function removeChatBrief(thread, brief) {
           renderThread({ keepScroll: true, keepComposer: true });
         } catch (err) { error.textContent = err.message; }
       }) }, "Remove"),
+    ]);
+}
+
+// ---------- work orders ----------
+
+const ORDER_STATUS = {
+  proposed: ["Waiting for your approval", "warn"],
+  approved: ["Approved, waiting to run", "ok"],
+  declined: ["Declined", ""],
+  running: ["Running", "claude"],
+  passed: ["Check passed", "ok"],
+  failed: ["Check failed", "bad"],
+  pr_opened: ["Pull request opened", "ok"],
+};
+
+async function loadWorkAgents() {
+  if (state.workAgents) return state.workAgents;
+  try { state.workAgents = (await api("/api/agents")).agents; } catch { state.workAgents = []; }
+  return state.workAgents;
+}
+
+function orderDraft(order) {
+  return state.orderDrafts[order.id] ||= { agent: order.agent, repository: order.repository || "", base_branch: order.base_branch || "" };
+}
+
+function renderOrder(order, thread) {
+  const [label, tone] = ORDER_STATUS[order.status] || [order.status, ""];
+  const budget = [order.budget.turns && `${order.budget.turns} turns`, order.budget.minutes && `${order.budget.minutes} minutes`].filter(Boolean).join(", ");
+  const facts = h("dl", { class: "order-facts" },
+    h("dt", {}, "Done when"), h("dd", {}, order.check.description, h("code", { class: "order-check" }, order.check.command)),
+    order.files.length ? [h("dt", {}, "Files"), h("dd", {}, order.files.map((f) => h("code", {}, f)))] : null,
+    budget ? [h("dt", {}, "Time limit"), h("dd", {}, budget)] : null);
+  const card = h("section", { class: `order-card ${order.status}`, id: `order-${order.id}` },
+    h("div", { class: "order-head" },
+      h("span", { class: "order-kind" }, `Work order ${order.id}`),
+      h("span", { class: `chip ${tone}` }, label),
+      h("span", { class: "small muted" }, `proposed by ${nameOf(order.proposed_by)}`)),
+    h("h3", {}, order.title),
+    markdown(order.goal),
+    facts);
+
+  if (order.status === "proposed") {
+    const draft = orderDraft(order);
+    const agentSelect = h("select", { onchange: (e) => { draft.agent = e.target.value; } });
+    const fillAgents = (agents) => {
+      const names = agents.map((a) => a.name);
+      if (!names.includes(draft.agent)) names.unshift(draft.agent);
+      agentSelect.replaceChildren(...names.map((name) => {
+        const agent = agents.find((a) => a.name === name);
+        return h("option", { value: name, selected: name === draft.agent }, agent ? `${name} (${nameOf(agent.model)}) · ${agent.description}` : name);
+      }));
+    };
+    fillAgents(state.workAgents || []);
+    if (!state.workAgents) loadWorkAgents().then(fillAgents);
+    const repo = h("input", { type: "text", value: draft.repository, placeholder: "/Users/you/code/project", oninput: (e) => { draft.repository = e.target.value; } });
+    const branch = h("input", { type: "text", value: draft.base_branch, placeholder: "The folder's main branch", oninput: (e) => { draft.base_branch = e.target.value; } });
+    const error = h("div", { class: "error-text", role: "alert" });
+    const decide = async (button, path, body, done) => busy(button, async () => {
+      try {
+        await api(`/api/orders/${order.id}/${path}`, { method: "POST", body: { ...body, expected_revision: order.revision } });
+        delete state.orderDrafts[order.id];
+        toast(done);
+        await openThread(thread.id);
+      } catch (err) {
+        if (err.status === 409) { toast(err.message); await openThread(thread.id); return; }
+        error.textContent = err.message;
+      }
+    });
+    card.append(
+      h("div", { class: "order-edit" },
+        h("label", { class: "field" }, h("span", {}, "Who does the work"), agentSelect),
+        h("label", { class: "field" }, h("span", {}, "In which folder"), repo),
+        h("label", { class: "field" }, h("span", {}, "Starting from branch (optional)"), branch)),
+      h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch and opens a pull request for you to merge."),
+      error,
+      h("div", { class: "order-actions" },
+        h("button", { class: "btn", onclick: (e) => openDecline(order, thread) }, "Decline"),
+        h("button", { class: "btn primary", onclick: (e) => decide(e.currentTarget, "approve",
+          { agent: draft.agent, repository: draft.repository.trim(), base_branch: draft.base_branch.trim() }, `${order.id} approved`) }, icon("check"), "Approve")));
+  } else {
+    const lines = [h("span", {}, `${order.agent} · ${order.repository || "no folder"}${order.base_branch ? ` · from ${order.base_branch}` : ""}`)];
+    if (order.decided_by) lines.push(h("span", {}, `${order.status === "declined" ? "Declined" : "Approved"} by ${nameOf(order.decided_by)} ${when(order.decided_at)}`));
+    if (order.decline_reason) lines.push(h("span", {}, `“${order.decline_reason}”`));
+    if (order.pr_url) lines.push(h("a", { href: order.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Open the pull request"));
+    card.append(h("div", { class: "order-meta small muted" }, lines));
+    if (order.report) card.append(h("details", { class: "order-report" }, h("summary", {}, "Run report"), markdown(order.report)));
+  }
+  return card;
+}
+
+function openDecline(order, thread) {
+  const reason = h("textarea", { rows: 3, placeholder: "Not needed any more." });
+  const error = h("div", { class: "error-text", role: "alert" });
+  dialog(`Decline ${order.id}`, "The agent won't do this work. The models see that you declined it, and why.",
+    h("div", {}, h("label", { class: "field" }, h("span", {}, "Why? (optional)"), reason), error),
+    (close) => [
+      h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
+        try {
+          await api(`/api/orders/${order.id}/decline`, { method: "POST", body: { reason: reason.value, expected_revision: order.revision } });
+          close();
+          delete state.orderDrafts[order.id];
+          toast(`${order.id} declined`);
+          await openThread(thread.id);
+        } catch (err) {
+          if (err.status === 409) { close(); toast(err.message); await openThread(thread.id); return; }
+          error.textContent = err.message;
+        }
+      }) }, "Decline"),
     ]);
 }
 
@@ -1004,7 +1120,8 @@ function connectEvents() {
     const data = JSON.parse(event.data || "{}");
     if (data.hub) return boot();
     await loadThreads();
-    if (state.view === "thread" && state.current && (data.threads || []).includes(state.current.id)) {
+    const changed = data.threads || [];
+    if (state.view === "thread" && state.current && (changed.includes(state.current.id) || changed.some((name) => name.startsWith("W-")))) {
       const before = state.current.posts.length;
       const wasRunning = isRunning(state.current);
       try {

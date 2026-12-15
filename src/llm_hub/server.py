@@ -97,7 +97,9 @@ def origin_of(agent: str) -> tuple[str, str | None, str | None]:
 def format_orders(orders: list) -> str | None:
     if not orders:
         return None
-    lines = [f"- {o.id} · {o.title} [{o.status}] · agent {o.agent} · check `{o.check.command}`" for o in orders]
+    lines = [f"- {o.id} · {o.title} [{o.status}] · agent {o.agent} · check `{o.check.command}`"
+             + (f" · declined: {o.decline_reason}" if o.decline_reason else "")
+             + (f" · pull request: {o.pr_url}" if o.pr_url else "") for o in orders]
     return "## Work orders from this thread\n\n" + "\n".join(lines)
 
 

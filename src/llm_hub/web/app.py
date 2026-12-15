@@ -33,6 +33,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .. import handoff, runner
+from ..orders import load_agents
 from ..store import HUMAN, NOBODY, POST_TYPES, Hub, HubError, Post, Thread
 
 COOKIE = "llm_hub_session"
@@ -124,7 +125,16 @@ def _thread_full(hub: Hub, thread: Thread, first_unread: str | None) -> dict:
         "decision": _decision(thread),
         "posts": [_post(p) for p in thread.posts],
         "first_unread": first_unread,
+        "orders": [_order(o) for o in hub.orders(thread=thread.id)],
     }
+
+
+def _order(order) -> dict:
+    meta = order.to_meta()
+    return {key: meta[key] for key in (
+        "id", "title", "status", "revision", "thread", "proposed_by", "proposed_in", "agent", "repository",
+        "base_branch", "budget", "goal", "check", "files", "notes_loaded", "decided_by", "decided_at",
+        "decline_reason", "report", "pr_url", "created", "updated")}
 
 
 def _error(message: str, status: int = 400, **extra) -> JSONResponse:
@@ -303,6 +313,46 @@ def create_app(config: AppConfig) -> Starlette:
         thread = current.update_context(tid, str(data.get("context", "")), HUMAN)
         return JSONResponse({"revision": thread.revision, "context": thread.context})
 
+    # ----- work orders: only the human approves, and only here or in the CLI -----
+
+    async def list_agents(request: Request) -> Response:
+        agents, problems = load_agents(hub().root)
+        return JSONResponse({"agents": [
+            {"name": a.name, "model": a.model, "description": a.description, "repository": a.repository,
+             "base_branch": a.base_branch, "source": a.source} for a in agents.values()], "problems": problems})
+
+    def order_conflict(current: Hub, oid: str, expected) -> JSONResponse | None:
+        if expected is None:
+            return None
+        order = current.order(oid)
+        if int(expected) != order.revision:
+            return _error("This work order changed while you were looking at it. Check it again.", 409,
+                          code="changed", revision=order.revision)
+        return None
+
+    async def approve_order(request: Request) -> Response:
+        current = hub()
+        oid = request.path_params["oid"]
+        data = await body_of(request)
+        if conflict := order_conflict(current, oid, data.get("expected_revision")):
+            return conflict
+        order = current.approve_order(
+            oid, HUMAN, expected_revision=data.get("expected_revision"),
+            agent=(data.get("agent") or None), repository=(data.get("repository") or None),
+            base_branch=data.get("base_branch") if "base_branch" in data else None,
+        )
+        return JSONResponse(_order(order))
+
+    async def decline_order(request: Request) -> Response:
+        current = hub()
+        oid = request.path_params["oid"]
+        data = await body_of(request)
+        if conflict := order_conflict(current, oid, data.get("expected_revision")):
+            return conflict
+        order = current.decline_order(oid, HUMAN, str(data.get("reason") or ""),
+                                      expected_revision=data.get("expected_revision"))
+        return JSONResponse(_order(order))
+
     async def resolve(request: Request) -> Response:
         current = hub()
         tid = request.path_params["tid"]
@@ -388,7 +438,8 @@ def create_app(config: AppConfig) -> Starlette:
     def signature() -> tuple:
         try:
             root = config.resolve()
-            files = [*(Path(root) / "threads").glob("T-*.md"), *runner.runs_dir(Path(root)).glob("T-*.json")]
+            files = [*(Path(root) / "threads").glob("T-*.md"), *runner.runs_dir(Path(root)).glob("T-*.json"),
+                     *(Path(root) / "orders").glob("W-*.md")]
             return (str(root), tuple(sorted((p.name, p.stat().st_mtime_ns) for p in files)))
         except (HubError, OSError):
             return ("", ())
@@ -482,6 +533,9 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads/{tid}/chat-context", api(get_chat_context)),
         Route("/api/threads/{tid}/chat-context/refresh", api(refresh_chat_context), methods=["POST"]),
         Route("/api/threads/{tid}/chat-context/{agent}/remove", api(remove_chat_context), methods=["POST"]),
+        Route("/api/agents", api(list_agents)),
+        Route("/api/orders/{oid}/approve", api(approve_order), methods=["POST"]),
+        Route("/api/orders/{oid}/decline", api(decline_order), methods=["POST"]),
         Route("/api/events", api(events)),
         Route("/api/health", api(health)),
         Route("/api/setup", api(run_setup), methods=["POST"]),
