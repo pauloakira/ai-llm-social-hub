@@ -705,11 +705,51 @@ function renderOrder(order, thread) {
     if (order.decided_by) lines.push(h("span", {}, `${order.status === "declined" ? "Declined" : "Approved"} by ${nameOf(order.decided_by)} ${when(order.decided_at)}`));
     if (order.decline_reason) lines.push(h("span", {}, `“${order.decline_reason}”`));
     if (order.pr_url) lines.push(h("a", { href: order.pr_url, target: "_blank", rel: "noopener noreferrer" }, "Open the pull request"));
+    const run = order.run;
+    if (run && run.branch) lines.push(h("span", {}, `Branch ${run.branch}`));
     card.append(h("div", { class: "order-meta small muted" }, lines));
+    const running = run && run.status === "running";
+    if (running) {
+      card.append(h("div", { class: "order-run", role: "status" },
+        h("span", { class: "chip claude" }, ORDER_PHASE[run.phase] || run.phase),
+        run.turns ? h("span", { class: "small muted" }, `${run.turns} turns so far`) : null));
+    } else if (run && run.status === "stopped") {
+      card.append(h("p", { class: "small muted" }, run.reason));
+    }
     if (order.report) card.append(h("details", { class: "order-report" }, h("summary", {}, "Run report"), markdown(order.report)));
+    const error = h("div", { class: "error-text", role: "alert" });
+    const act = async (button, path, done) => busy(button, async () => {
+      try {
+        await api(`/api/orders/${order.id}/${path}`, { method: "POST", body: { expected_revision: order.revision } });
+        toast(done);
+        await openThread(thread.id);
+      } catch (err) {
+        if (err.status === 409) { toast(err.message); await openThread(thread.id); return; }
+        error.textContent = err.message;
+      }
+    });
+    if (order.status === "approved" && !running) {
+      card.append(
+        h("p", { class: "small muted" }, "The agent works in a copy of the folder on a new branch, and can change files only there. Then LLM Hub runs the check itself and, if it passes, opens a pull request for you to merge."),
+        error,
+        h("div", { class: "order-actions" },
+          h("button", { class: "btn primary", onclick: (e) => act(e.currentTarget, "run", `${order.id} started`) }, icon("play"), "Run")));
+    } else if (running) {
+      card.append(error, h("div", { class: "order-actions" },
+        h("button", { class: "btn", onclick: (e) => act(e.currentTarget, "stop", `Stopping ${order.id}`) }, "Stop")));
+    }
   }
   return card;
 }
+
+const ORDER_PHASE = {
+  starting: "Starting",
+  agent: "The agent is working",
+  check: "Running the check",
+  "pull request": "Opening the pull request",
+  review: "Getting a review",
+  finished: "Finishing",
+};
 
 function openDecline(order, thread) {
   const reason = h("textarea", { rows: 3, placeholder: "Not needed any more." });

@@ -131,6 +131,16 @@ def test_only_an_approved_order_runs(setup, make):
     assert hub.order(order.id).status == make
 
 
+def test_an_order_edited_after_approval_is_refused(setup):
+    hub, _, thread, script = setup
+    order = approved(hub, thread)
+    path = order.path
+    path.write_text(path.read_text().replace("command: python3 check.py", "command: 'true'"))
+    with pytest.raises(HubError, match="changed after it was approved"):
+        run(hub, order, drivers(script, "fix"))
+    assert hub.order(order.id).status == "approved"
+
+
 def test_a_finished_order_cant_run_again(setup):
     hub, _, thread, script = setup
     order = approved(hub, thread)

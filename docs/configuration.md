@@ -79,6 +79,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `skills/llm-hub-claude-skill.zip`, `skills/llm-hub-gpt-skill.zip` | Skills to upload to apps that take an upload. |
 | `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
+| `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
 ## Environment variables
 
@@ -87,8 +88,8 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `HUB_ROOT` | Uses this hub instead of the current one. `--root` wins over it. | Not set |
 | `HUB_TOKEN` | Secret URL path for `llm-hub serve --transport http`. | Random |
 | `LLM_HUB_HOME` | Where LLM Hub keeps its own files. | `~/.llm-hub` |
-| `LLM_HUB_CLAUDE` | Path of the `claude` command for runs. | Found on PATH |
-| `LLM_HUB_CODEX` | Path of the `codex` command for runs. | The copy in ChatGPT desktop |
+| `LLM_HUB_CLAUDE` | Path of the `claude` command for runs and work orders. | Found on PATH |
+| `LLM_HUB_CODEX` | Path of the `codex` command for runs and work orders. | The copy in ChatGPT desktop |
 | `EDITOR` | Editor for post bodies when you leave out `-m`. | `vi` |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` | Set by Claude Code for the servers it starts. `llm-hub serve` reads them to record where a thread came from. You don't set them. | Not set |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its chats. Runs look for Claude Code chats there. | `~/.claude` |
