@@ -107,7 +107,7 @@ def test_thread_scoped_server_exposes_only_turn_tools(root):
     async def run():
         async with Client(server) as gpt:
             names = {t.name for t in (await gpt.list_tools()).tools}
-            assert names == {"read_thread", "reply", "update_summary", "update_context", "resolve"}
+            assert names == {"read_thread", "reply", "update_summary", "update_context", "propose_order", "resolve"}
 
             read = text(await gpt.call_tool("read_thread", {"thread_id": t1.id}))
             assert "question for gpt" in read  # runner mode reads the whole thread by default
@@ -160,7 +160,7 @@ def test_stdio_thread_scoped_server(root):
                 init = await session.initialize()
                 assert "scoped to thread **T-0001**" in init.instructions
                 names = {t.name for t in (await session.list_tools()).tools}
-                assert names == {"read_thread", "reply", "update_summary", "update_context", "resolve"}
+                assert names == {"read_thread", "reply", "update_summary", "update_context", "propose_order", "resolve"}
 
     anyio.run(run)
 
@@ -265,3 +265,40 @@ def test_writes_record_which_chat_they_came_from(root, monkeypatch):
     assert {k: v for k, v in origins["gpt"].items() if k != "at"} == {"kind": "codex", "session_id": None, "cwd": None}
     assert {k: v for k, v in origins["claude"].items() if k != "at"} == {"kind": "unknown", "session_id": None,
                                                                           "cwd": None}
+
+
+def test_propose_order_through_tools_and_no_way_to_approve(root, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setenv("LLM_HUB_HOME", str(root.parent / "home"))
+    Hub(root).create_thread("human", "Retry bug", "Fix it?", "claude")
+
+    async def run():
+        async with Client(build_server("claude", lambda: root)) as claude, \
+                Client(build_server("gpt", lambda: root, thread="1")) as runner_gpt:
+            names = {t.name for t in (await claude.list_tools()).tools}
+            assert {"propose_order", "list_agents"} <= names
+            assert not any("approve" in n or "decline" in n for n in names)
+            runner_names = {t.name for t in (await runner_gpt.list_tools()).tools}
+            assert "propose_order" in runner_names and not any("approve" in n for n in runner_names)
+
+            agents = text(await claude.call_tool("list_agents", {}))
+            assert "- default (claude)" in agents
+
+            args = {"thread_id": "1", "title": "Cap retries", "goal": "Retry at most 5 times.",
+                    "check_command": "uv run pytest -q", "check_description": "Tests pass.", "expected_revision": 1,
+                    "files": ["worker/retry.py"]}
+            out = text(await claude.call_tool("propose_order", args))
+            assert "Proposed W-0001" in out and "Only the human can approve" in out
+
+            bad = await claude.call_tool("propose_order", {**args, "agent": "ghost", "expected_revision": 2})
+            assert bad.is_error and "No agent named 'ghost'" in text(bad)
+            # The proposal handed the turn to the human, so a run can't propose another one now.
+            bad = await runner_gpt.call_tool("propose_order", {**args, "expected_revision": 2})
+            assert bad.is_error and "human's turn" in text(bad)
+
+            read = text(await claude.call_tool("read_thread", {"thread_id": "1", "only_new": False}))
+            assert "## Work orders from this thread" in read and "W-0001 · Cap retries [proposed]" in read
+
+    anyio.run(run)
+    order = Hub(root).order("W-0001")
+    assert order.status == "proposed" and order.proposed_by == "claude" and order.files == ["worker/retry.py"]
