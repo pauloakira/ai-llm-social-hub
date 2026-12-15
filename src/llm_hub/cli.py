@@ -390,7 +390,7 @@ def cmd_resolve(args: argparse.Namespace) -> None:
     print(f"{thread.id} resolved.")
 
 
-def _order_text(order) -> str:
+def _order_text(order, problem: str | None = None) -> str:
     budget = ", ".join(part for part in (
         f"{order.budget.turns} turns" if order.budget.turns else "",
         f"{order.budget.minutes} minutes" if order.budget.minutes else "") if part) or "the agent's default"
@@ -399,7 +399,9 @@ def _order_text(order) -> str:
         f"  status:     {order.status}" + (f" (by {order.decided_by}, {order.decided_at})" if order.decided_by else ""),
         f"  from:       {order.thread}" + (f" {order.proposed_in}" if order.proposed_in else "")
         + f", proposed by {order.proposed_by}",
-        f"  agent:      {order.agent}",
+        f"  agent:      {order.agent}" + (f" ({order.approved_agent.get('model')}, "
+                                         f"{order.approved_agent.get('source_label') or order.approved_agent.get('source')})"
+                                         if order.approved_agent else ""),
         f"  repository: {order.repository or '(choose one with --repo when approving)'}",
         f"  base:       {order.base_branch or 'the repository\'s default branch'}",
         f"  budget:     {budget}",
@@ -408,6 +410,8 @@ def _order_text(order) -> str:
     ]
     if order.files:
         lines.append(f"  files:      {', '.join(order.files)}")
+    if problem:
+        lines.append(f"  can't run:  {problem}")
     if order.decline_reason:
         lines.append(f"  declined:   {order.decline_reason}")
     if order.pr_url:
@@ -462,16 +466,19 @@ def cmd_order(args: argparse.Namespace) -> None:
     if action == "list":
         found = hub.orders(thread=args.thread, status=None if args.status == "all" else args.status)
         for order in found:
-            print(f"{order.id} · {order.title} [{order.status}] · {order.thread} · agent {order.agent}")
+            again = " · needs approval again" if hub.approval_problem(order)[1] else ""
+            print(f"{order.id} · {order.title} [{order.status}] · {order.thread} · agent {order.agent}{again}")
         if not found:
             print("No work orders." if args.status == "all" else f"No {args.status} work orders.")
     elif action == "show":
-        print(_order_text(hub.order(args.order)))
+        order = hub.order(args.order)
+        print(_order_text(order, hub.approval_problem(order)[0]))
     elif action == "approve":
         order = hub.approve_order(args.order, HUMAN, agent=args.agent, repository=args.repo,
                                   base_branch=args.branch)
         print(_order_text(order))
-        print(f"\nApproved {order.id}. It runs in {order.repository} with the {order.agent} agent.")
+        print(f"\nApproved {order.id}. It runs in {order.repository} with the {order.agent} agent "
+              f"({order.approved_agent['model']}, {order.approved_agent['source_label']}) as it is now.")
     elif action == "decline":
         order = hub.decline_order(args.order, HUMAN, args.message or "")
         print(f"Declined {order.id} · {order.title}.")

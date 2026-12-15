@@ -422,3 +422,21 @@ def test_approving_again_only_fixes_the_agent(hub, tmp_path):
     again.path.write_text(again.path.read_text().replace("goal: Stop infinite retries.", "goal: Do anything."))
     with pytest.raises(HubError, match="changed after it was approved"):
         hub.approve_order("1", "human")
+
+
+def test_cli_shows_and_fixes_a_changed_agent(hub, capsys):
+    from llm_hub.cli import main
+
+    write_default(hub, BUILTIN)
+    approved(hub)
+    root = ["--root", str(hub.root)]
+    main([*root, "order", "show", "1"])
+    assert "agent:      default (claude, this project)" in capsys.readouterr().out
+    write_default(hub, BUILTIN.replace("model: claude", "model: gpt"))
+    main([*root, "order", "list", "--status", "approved"])
+    assert "needs approval again" in capsys.readouterr().out
+    main([*root, "order", "show", "1"])
+    assert "can't run:  The default agent changed since you approved this order" in capsys.readouterr().out
+    main([*root, "order", "approve", "1"])
+    assert "with the default agent (gpt, this project) as it is now" in capsys.readouterr().out
+    assert hub.verify_approved("1")

@@ -34,7 +34,7 @@ from starlette.staticfiles import StaticFiles
 
 from .. import execute, handoff, runner
 from .. import orders as agent_store
-from ..orders import load_agents
+from ..orders import SOURCE_LABELS, get_agent, load_agents
 from ..store import HUMAN, NOBODY, POST_TYPES, Hub, HubError, Post, Thread
 
 COOKIE = "llm_hub_session"
@@ -146,10 +146,28 @@ def _order(order) -> dict:
         "id", "title", "status", "revision", "thread", "proposed_by", "proposed_in", "agent", "repository",
         "base_branch", "budget", "goal", "check", "files", "notes_loaded", "decided_by", "decided_at",
         "decline_reason", "report", "pr_url", "created", "updated")}
+    data.update(_order_agent(order))
     run = execute.load_state(order.path.parent.parent, order.id) if order.path else None
     data["run"] = {"status": run.status, "phase": run.phase, "turns": run.turns, "reason": run.reason,
                    "branch": run.branch, "worktree": run.worktree, "updated": run.updated} if run else None
     return data
+
+
+def _order_agent(order) -> dict:
+    """Which agent an order runs with, for its card: the one in effect now (proposed), or the one it was approved
+    with, plus what stops it from running and whether approving again fixes that."""
+    if not order.path:
+        return {}
+    hub = Hub(order.path.parent.parent)
+    if order.status == "proposed":
+        try:
+            agent = get_agent(hub.root, order.agent)
+            return {"agent_in_effect": {"model": agent.model, "source": agent.source,
+                                        "source_label": SOURCE_LABELS[agent.source]}}
+        except HubError as exc:
+            return {"agent_in_effect": None, "agent_problem": str(exc)}
+    problem, again = hub.approval_problem(order)
+    return {"approved_agent": order.approved_agent, "approval_problem": problem, "approve_again": again}
 
 
 def _error(message: str, status: int = 400, **extra) -> JSONResponse:
