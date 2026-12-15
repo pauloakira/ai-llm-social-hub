@@ -22,8 +22,11 @@ Keys this module doesn't know are kept as they are, so later versions can add fi
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import subprocess
 from dataclasses import dataclass, field, fields
 from importlib.resources import files as package_files
 from pathlib import Path
@@ -226,6 +229,7 @@ class WorkOrder:
     decided_by: str | None = None  # who approved or declined it (always the human)
     decided_at: str | None = None
     decline_reason: str | None = None
+    approved_digest: str | None = None  # approval_digest() of what the human approved
     report: str = ""  # the run report (filled by the runner)
     pr_url: str | None = None  # the pull request the agent opened (filled by the runner)
     extra: dict = field(default_factory=dict)  # keys this version doesn't know, kept as they are
@@ -240,7 +244,7 @@ class WorkOrder:
             "goal": self.goal, "check": {"command": self.check.command, "description": self.check.description},
             "files": list(self.files), "notes_loaded": list(self.notes_loaded),
             "decided_by": self.decided_by, "decided_at": self.decided_at, "decline_reason": self.decline_reason,
-            "report": self.report, "pr_url": self.pr_url,
+            "approved_digest": self.approved_digest, "report": self.report, "pr_url": self.pr_url,
             "created": self.created, "updated": self.updated,
         }
         return {**meta, **{k: v for k, v in self.extra.items() if k not in meta}}
@@ -289,9 +293,41 @@ def parse_order(text: str, path: Path | None = None) -> WorkOrder:
         proposed_by=_text(meta, "proposed_by"), proposed_in=meta.get("proposed_in"),
         created=_text(meta, "created"), updated=_text(meta, "updated"),
         decided_by=meta.get("decided_by"), decided_at=meta.get("decided_at"),
-        decline_reason=meta.get("decline_reason"), report=_text(meta, "report"), pr_url=meta.get("pr_url"),
+        decline_reason=meta.get("decline_reason"), approved_digest=meta.get("approved_digest"), report=_text(meta, "report"), pr_url=meta.get("pr_url"),
         extra={k: v for k, v in meta.items() if k not in known}, path=path,
     )
+
+
+def approval_digest(order: WorkOrder) -> str:
+    """sha256 over a canonical form of everything the human approves: what runs, where, and on what budget.
+    Stored in the order's header and, separately, in the hub's .state folder when the order is approved, so a
+    later edit to the file (a different command, folder or status) no longer matches. Tamper-evidence, not a
+    security boundary: a process that can write both files can forge both."""
+    what = {
+        "id": order.id, "thread": order.thread, "goal": order.goal,
+        "check": {"command": order.check.command, "description": order.check.description},
+        "agent": order.agent, "repository": order.repository, "base_branch": order.base_branch,
+        "files": list(order.files), "budget": {"turns": order.budget.turns, "minutes": order.budget.minutes},
+    }
+    canonical = json.dumps(what, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def check_git_repository(path: str, base_branch: str | None) -> None:
+    """The folder must be a git work tree, and the base branch, if given, must exist there."""
+    def git(*args: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=15)
+        except FileNotFoundError:
+            raise HubError("git isn't installed, so the hub can't check the repository.") from None
+        except subprocess.TimeoutExpired:
+            raise HubError(f"git took too long to answer about {path}.") from None
+
+    if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+        raise HubError(f"{path} isn't a git repository. Choose the folder of a git checkout.")
+    if base_branch and git("rev-parse", "--verify", "--quiet", f"{base_branch}^{{commit}}").returncode != 0:
+        raise HubError(f"There's no branch {base_branch!r} in {path}. Choose a branch that exists there, "
+                       f"or leave it empty for the repository's default branch.")
 
 
 def normalize_order_id(raw: str) -> str:

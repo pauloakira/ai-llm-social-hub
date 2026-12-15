@@ -60,6 +60,7 @@ Each order is one file, `<project>/llm-hub/orders/W-0001-<title>.md`, written on
 | `files` | Paths or patterns in scope. Empty means not limited. |
 | `notes_loaded` | Memory notes the run loaded. Empty for now. |
 | `decided_by`, `decided_at`, `decline_reason` | Who approved or declined the order, when, and why it was declined. Always the human. |
+| `approved_digest` | A fingerprint of what you approved. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved). |
 | `report`, `pr_url` | The run report and the pull request the agent opened. Filled in when the order runs. |
 | `created`, `updated` | Timestamps. |
 
@@ -75,7 +76,15 @@ proposed ─► approved ─► running ─► passed ─► pr_opened
 
 - A model on a thread can only propose an order. The proposal is a post on the thread that hands the turn to you.
 - Only you can approve or decline an order: in the LLM Hub app, or with `llm-hub order approve` and `llm-hub order decline`. The hub's MCP server has no tool that approves, in chats or in runs.
-- Approving needs a repository folder that exists. You can decline an order until it starts running.
+- Approving needs a folder that is a git checkout, and, if you give a base branch, a branch that exists there. You can decline an order until it starts running.
+
+### Approval is bound to what you approved
+
+When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the agent, the folder, the branch, the files and the budget. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
+
+Before anything runs, the hub checks that both copies match the order as it is then. If someone or something edited the order file after you approved it, for example changed the check command or set its status to approved by hand, the order doesn't run and you're asked to approve a fresh proposal.
+
+This makes tampering visible; it isn't a lock. A program that can write anywhere in the hub folder could rewrite both copies.
 
 ## Related pages
 

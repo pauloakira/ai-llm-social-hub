@@ -689,7 +689,7 @@ class Hub:
     ):
         """The human approves a proposed order, optionally choosing another agent, repository or base branch first.
         Only the human can: neither the MCP server nor a run has a way to call this as anyone else."""
-        from .orders import check_revision, check_transition, get_agent
+        from .orders import approval_digest, check_git_repository, check_revision, check_transition, get_agent
 
         if by != HUMAN:
             raise HubError("Only the human can approve a work order.")
@@ -710,10 +710,44 @@ class Hub:
                 raise HubError(f"Choose the repository {order.id} should work in before approving it.")
             if not Path(order.repository).is_dir():
                 raise HubError(f"There's no folder at {order.repository}. Choose another repository.")
+            check_git_repository(order.repository, order.base_branch)
             get_agent(self.root, order.agent)  # the agent must still exist
             ts = now()
             order.status, order.decided_by, order.decided_at = "approved", by, ts
+            order.approved_digest = approval_digest(order)
             self._save_order(order, ts)
+            self._atomic_write(self._approval_path(order.id), json.dumps(
+                {"id": order.id, "digest": order.approved_digest, "approved_by": by, "approved_at": ts}, indent=2))
+        return order
+
+    def _approval_path(self, order_id: str) -> Path:
+        from .orders import normalize_order_id
+
+        folder = self.state_dir / "approvals"
+        folder.mkdir(exist_ok=True)
+        return folder / f"{normalize_order_id(order_id)}.json"
+
+    def verify_approved(self, order_id: str):
+        """The order, if it is approved (or running) and still exactly what the human approved: its digest in the
+        header and the hub's own copy in .state/approvals/ both match what the file says now. Call this before
+        running anything. Tamper-evidence only: it catches a hand- or agent-edited order file, not a process that
+        rewrites both copies."""
+        from .orders import approval_digest
+
+        order = self.order(order_id)
+        if order.status not in ("approved", "running"):
+            raise HubError(f"{order.id} is {order.status}, not approved.")
+        try:
+            kept = json.loads(self._approval_path(order.id).read_text()).get("digest")
+        except (OSError, ValueError, AttributeError):
+            kept = None
+        actual = approval_digest(order)
+        if not order.approved_digest or not kept:
+            raise HubError(f"{order.id} says it's approved, but the hub has no record of approving it. "
+                           f"Don't run it; approve it again from a fresh proposal.")
+        if not (order.approved_digest == kept == actual):
+            raise HubError(f"{order.id} changed after it was approved (its goal, check, agent, folder, branch, files "
+                           f"or budget). Don't run it; approve it again from a fresh proposal.")
         return order
 
     def decline_order(self, order_id: str, by: str, reason: str = "", *, expected_revision: int | None = None):

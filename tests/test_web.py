@@ -1,6 +1,7 @@
 import json
 import os
 import plistlib
+import subprocess
 import threading
 
 import pytest
@@ -364,6 +365,12 @@ def test_work_order_cards_approve_and_decline(client, hub, tmp_path, monkeypatch
 
     other = tmp_path / "other-repo"
     other.mkdir()
+    resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 1, "repository": str(other)})
+    assert resp.status_code == 400 and "isn't a git repository" in resp.json()["error"]
+    run = lambda *a: subprocess.run(["git", "-C", str(other), *a], check=True, capture_output=True)
+    run("init", "-q", "-b", "main")
+    run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
+    run("branch", "develop")
     resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 99})
     assert resp.status_code == 409 and resp.json()["code"] == "changed"
     resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": 1, "repository": str(other),
