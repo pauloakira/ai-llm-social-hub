@@ -43,6 +43,14 @@ The hub looks for an agent by name in this order, and the first match wins:
 
 A file with the same name as a built-in agent replaces it. A file with a mistake doesn't stop the others from loading; `llm-hub order agents` lists the agents and any files it couldn't read, with the reason.
 
+### Edit agents in the app
+
+In the LLM Hub app, **Agents** in the top bar lists every agent, where it comes from, and files that can't be loaded. You can create, change, copy and delete agents there, and the app checks them with the same rules as a hand-written file. Saving writes the file as described above, with the header keys in a fixed order; comments in the header aren't kept. Editing the built-in agent saves your own copy, which replaces it. See [Create or change an agent in the app](create-an-agent.md).
+
+Only the human edits agents: the hub's MCP server has no tool that writes them, in chats or in runs.
+
+An approved order records the agent's name. If the agent's instructions or model change after approval, the run uses the agent as it is when the run starts; the approval check doesn't catch that change.
+
 ## The work order record
 
 Each order is one file, `<project>/llm-hub/orders/W-0001-<title>.md`, written only by the hub. The header between the `---` lines is the record. The text below it is regenerated from the header every time the order changes, so edits there are lost.
@@ -159,5 +167,6 @@ LLM Hub starts `claude -p` and `codex exec` once per order, as runs of threads d
 ## Related pages
 
 - [Threads, turns and revisions](threads-and-turns.md)
+- [Create or change an agent in the app](create-an-agent.md)
 - [llm-hub commands](commands.md)
 - [Files, settings and environment variables](configuration.md)

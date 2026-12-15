@@ -14,6 +14,7 @@ What changed for you in each update, newest first. To update, see [Update LLM Hu
 - **Running work orders.** Select **Run** on an approved order, or run `llm-hub order run <order>`. The agent works in a copy of the folder on a new branch and can change files only there. Then LLM Hub runs the order's check itself, posts a run report on the thread, opens a pull request if the check passed, and asks the other model to review the change. **Stop** stops a run. The check runs in a sandbox with no internet that can't read your home folder; if your tools live there, list their folders in `check_read_paths` in `hub.yaml`. Changes to CI configuration or files outside the order's scope are never pushed for you. See [Running a work order](work-orders.md#running-a-work-order).
 - `llm-hub order list|show|approve|decline|run|stop|status|agents` does the same in Terminal.
 - **Agent files** say who does the work: which model, which folder by default, and its instructions. LLM Hub comes with one, `default`. Add your own to `llm-hub/agents/` in a project or `~/.llm-hub/agents/` for all projects. See [Work orders and agent files](work-orders.md).
+- **Agents in the app.** Select **Agents** in the top bar to see every agent, make new ones, change them, copy the built-in one, and delete them. Files with a mistake show in red with the reason, and you can fix them there. Only you can change agents; Claude and GPT can't. See [Create or change an agent in the app](create-an-agent.md).
 
 ## 1 December 2026
 
