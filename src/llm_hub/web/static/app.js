@@ -694,7 +694,7 @@ function renderOrder(order, thread) {
         h("label", { class: "field" }, h("span", {}, "Who does the work"), agentSelect),
         h("label", { class: "field" }, h("span", {}, "In which folder"), repo),
         h("label", { class: "field" }, h("span", {}, "Starting from branch (optional)"), branch)),
-      h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch and opens a pull request for you to merge."),
+      h("p", { class: "small muted" }, "Nothing runs until you approve. The agent works on its own branch. If the check passes, LLM Hub opens a pull request for you to merge."),
       error,
       h("div", { class: "order-actions" },
         h("button", { class: "btn", onclick: (e) => openDecline(order, thread) }, "Decline"),
