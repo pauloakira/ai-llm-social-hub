@@ -440,42 +440,49 @@ class Hub:
         self._check_type(post_type)
         if not body.strip():
             raise HubError("Body is required.")
-        notes: list[str] = []
         with self._lock():
             thread = self.get(thread_id)
-            meta = thread.meta
             self._check_agent_write(thread, author, expected_revision)
-            if re_ and not thread.post(re_):
-                raise HubError(f"Post {re_} doesn't exist in {thread.id}.")
-
-            if author == HUMAN:
-                meta["turns"] = 0
-                if meta["status"] != "open":
-                    meta["status"] = "open"
-                    notes.append(f"{thread.id} reopened.")
-            else:
-                meta["turns"] = int(meta.get("turns", 0)) + 1
-                budget_hit = meta["turns"] >= int(meta.get("max_turns", self.max_turns))
-                if budget_hit and not resolve and hand_to != HUMAN:
-                    notes.append(
-                        f"Turn budget ({meta['max_turns']}) reached: the turn goes to human instead of {hand_to}."
-                    )
-                    hand_to = HUMAN
-
-            post = Post(f"P-{len(thread.posts) + 1:03d}", author, hand_to, post_type, now(), body, re_)
-            thread.posts.append(post)
-            meta["awaiting"] = hand_to
-            self._bump(thread, post.ts)
-            if resolve:
-                meta["status"] = "resolved"
-                meta["resolved_by"] = author
-            participants = meta.setdefault("participants", [])
-            for name in (author, hand_to):
-                if name != NOBODY and name not in participants:
-                    participants.append(name)
-            self._save(thread)
-            self._set_cursor(author, thread)
+            post, notes = self._append_post(thread, author, body, hand_to, post_type, re_, resolve=resolve)
         return thread, post, notes
+
+    def _append_post(
+        self, thread: Thread, author: str, body: str, hand_to: str, post_type: str, re_: str | None,
+        *, resolve: bool = False,
+    ) -> tuple[Post, list[str]]:
+        """Append a post to `thread` and save it. The caller holds the lock and has checked the write rules."""
+        notes: list[str] = []
+        meta = thread.meta
+        if re_ and not thread.post(re_):
+            raise HubError(f"Post {re_} doesn't exist in {thread.id}.")
+        if author == HUMAN:
+            meta["turns"] = 0
+            if meta["status"] != "open":
+                meta["status"] = "open"
+                notes.append(f"{thread.id} reopened.")
+        else:
+            meta["turns"] = int(meta.get("turns", 0)) + 1
+            budget_hit = meta["turns"] >= int(meta.get("max_turns", self.max_turns))
+            if budget_hit and not resolve and hand_to != HUMAN:
+                notes.append(
+                    f"Turn budget ({meta['max_turns']}) reached: the turn goes to human instead of {hand_to}."
+                )
+                hand_to = HUMAN
+
+        post = Post(f"P-{len(thread.posts) + 1:03d}", author, hand_to, post_type, now(), body, re_)
+        thread.posts.append(post)
+        meta["awaiting"] = hand_to
+        self._bump(thread, post.ts)
+        if resolve:
+            meta["status"] = "resolved"
+            meta["resolved_by"] = author
+        participants = meta.setdefault("participants", [])
+        for name in (author, hand_to):
+            if name != NOBODY and name not in participants:
+                participants.append(name)
+        self._save(thread)
+        self._set_cursor(author, thread)
+        return post, notes
 
     def allow_turns(self, thread_id: str, n: int) -> Thread:
         """Let the agents post `n` more times before the turn comes back to the human (the runner's budget).
@@ -550,3 +557,212 @@ class Hub:
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
+
+    # ---------- work orders (see orders.py) ----------
+
+    @property
+    def orders_dir(self) -> Path:
+        return self.root / "orders"
+
+    def _order_path(self, order_id: str) -> Path:
+        from .orders import normalize_order_id
+
+        oid = normalize_order_id(order_id)
+        matches = sorted(self.orders_dir.glob(f"{oid}*.md"))
+        if not matches:
+            raise HubError(f"Work order {oid} not found.")
+        return matches[0]
+
+    def order(self, order_id: str):
+        """The work order with this ID (orders.WorkOrder)."""
+        from .orders import parse_order
+
+        path = self._order_path(order_id)
+        return parse_order(path.read_text(), path)
+
+    def orders(self, thread: str | None = None, status: str | None = None) -> list:
+        """Work orders, oldest first; optionally only those from one thread or with one status."""
+        from .orders import parse_order
+
+        tid = normalize_thread_id(thread) if thread else None
+        result = []
+        for path in sorted(self.orders_dir.glob("W-*.md")) if self.orders_dir.is_dir() else []:
+            try:
+                order = parse_order(path.read_text(), path)
+            except (HubError, OSError):
+                continue
+            if (tid is None or order.thread == tid) and (status is None or order.status == status):
+                result.append(order)
+        return result
+
+    def _save_order(self, order, ts: str | None = None) -> None:
+        order.revision += 1
+        order.updated = ts or now()
+        self._atomic_write(order.path, order.render())
+
+    def _repository(self, value: str | None) -> str | None:
+        """An existing folder for a work order: relative paths are taken from the project that holds the hub."""
+        from .orders import resolve_repository
+
+        path = resolve_repository(value, self.root.parent)
+        if path is not None and not Path(path).is_dir():
+            raise HubError(f"There's no folder at {path}. Give the repository's full path.")
+        return path
+
+    @staticmethod
+    def _base_branch(value: str | None) -> str | None:
+        value = (value or "").strip() or None
+        if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}", value):
+            raise HubError(f"{value!r} isn't a valid branch name.")
+        return value
+
+    def propose_order(
+        self,
+        author: str,
+        thread_id: str,
+        title: str,
+        goal: str,
+        check_command: str,
+        check_description: str,
+        *,
+        agent: str | None = None,
+        files: list[str] | None = None,
+        repository: str | None = None,
+        base_branch: str | None = None,
+        turns: int | None = None,
+        minutes: int | None = None,
+        hand_to: str = HUMAN,
+        expected_revision: int | None = None,
+    ):
+        """Propose a work order from a thread and post a link to it there. Agents follow the posting rule (their turn
+        or a follow-up, against the current revision). The order starts `proposed`: only the human can approve it.
+        Returns (order, thread, post)."""
+        from .orders import Budget, Check, WorkOrder, check_proposal, get_agent, new_order_id, order_filename
+
+        self._check_agent(author, "author")
+        self._check_hand_to(author, hand_to)
+        check_proposal(title, goal, check_command, check_description, files, turns, minutes)
+        spec = get_agent(self.root, (agent or "default").strip())
+        repo = self._repository(repository) if repository else spec.repository
+        branch = self._base_branch(base_branch) or spec.base_branch
+        scope = [str(f).strip() for f in files or [] if str(f).strip()]
+        with self._lock():
+            thread = self.get(thread_id)
+            self._check_agent_write(thread, author, expected_revision)
+            self.orders_dir.mkdir(exist_ok=True)
+            oid = new_order_id(self.orders_dir)
+            ts = now()
+            order = WorkOrder(
+                id=oid, title=title.strip(), thread=thread.id, goal=goal.strip(),
+                check=Check(check_command.strip(), check_description.strip()), agent=spec.name, revision=0,
+                files=scope, repository=repo, base_branch=branch,
+                budget=Budget(turns or spec.max_turns, minutes or spec.max_minutes),
+                proposed_by=author, proposed_in=f"P-{len(thread.posts) + 1:03d}", created=ts,
+                path=self.orders_dir / order_filename(oid, title),
+            )
+            self._save_order(order, ts)
+            where = order.repository or "a repository the human picks"
+            body = (
+                f"**Proposed work order {oid}: {order.title}**\n\n{order.goal}\n\n"
+                f"- **Done when:** {order.check.description} (`{order.check.command}` exits 0)\n"
+                f"- **Agent:** {order.agent} · **Repository:** {where}"
+                + (f" · **Base branch:** {order.base_branch}" if order.base_branch else "")
+                + ("\n- **Files in scope:** " + ", ".join(f"`{f}`" for f in scope) if scope else "")
+                + f"\n\nNothing runs until the human approves it, in the LLM Hub app or with "
+                  f"`llm-hub order approve {oid}`."
+            )
+            post, _ = self._append_post(thread, author, body, hand_to, "proposal", None)
+            if post.id != order.proposed_in:  # can't happen under the lock; keep the record right if it ever does
+                order.proposed_in = post.id
+                self._save_order(order)
+        return order, thread, post
+
+    def approve_order(
+        self,
+        order_id: str,
+        by: str,
+        *,
+        expected_revision: int | None = None,
+        agent: str | None = None,
+        repository: str | None = None,
+        base_branch: str | None = None,
+    ):
+        """The human approves a proposed order, optionally choosing another agent, repository or base branch first.
+        Only the human can: neither the MCP server nor a run has a way to call this as anyone else."""
+        from .orders import check_revision, check_transition, get_agent
+
+        if by != HUMAN:
+            raise HubError("Only the human can approve a work order.")
+        spec = get_agent(self.root, agent.strip()) if agent else None
+        repo = self._repository(repository) if repository else None
+        branch = self._base_branch(base_branch) if base_branch is not None else None
+        with self._lock():
+            order = self.order(order_id)
+            check_revision(order, expected_revision)
+            check_transition(order, "approved")
+            if spec:
+                order.agent = spec.name
+            if repo:
+                order.repository = repo
+            if base_branch is not None:
+                order.base_branch = branch
+            if not order.repository:
+                raise HubError(f"Choose the repository {order.id} should work in before approving it.")
+            if not Path(order.repository).is_dir():
+                raise HubError(f"There's no folder at {order.repository}. Choose another repository.")
+            get_agent(self.root, order.agent)  # the agent must still exist
+            ts = now()
+            order.status, order.decided_by, order.decided_at = "approved", by, ts
+            self._save_order(order, ts)
+        return order
+
+    def decline_order(self, order_id: str, by: str, reason: str = "", *, expected_revision: int | None = None):
+        """The human declines a proposed (or approved, not yet running) order."""
+        from .orders import check_revision, check_transition
+
+        if by != HUMAN:
+            raise HubError("Only the human can decline a work order.")
+        with self._lock():
+            order = self.order(order_id)
+            check_revision(order, expected_revision)
+            check_transition(order, "declined")
+            ts = now()
+            order.status, order.decided_by, order.decided_at = "declined", by, ts
+            order.decline_reason = reason.strip() or None
+            self._save_order(order, ts)
+        return order
+
+    def update_order(
+        self,
+        order_id: str,
+        *,
+        expected_revision: int | None = None,
+        status: str | None = None,
+        report: str | None = None,
+        pr_url: str | None = None,
+        notes_loaded: list[str] | None = None,
+        extra: dict | None = None,
+    ):
+        """Record a run's progress on an approved order (for the runner): status running → passed/failed →
+        pr_opened, the run report, the pull request URL, the notes it loaded, and any extra fields. It can't approve
+        or decline; those are `approve_order` and `decline_order`."""
+        from .orders import check_revision, check_transition
+
+        if status in ("approved", "declined", "proposed"):
+            raise HubError(f"Use approve_order or decline_order; update_order can't make an order {status}.")
+        with self._lock():
+            order = self.order(order_id)
+            check_revision(order, expected_revision)
+            if status is not None:
+                check_transition(order, status)
+                order.status = status
+            if report is not None:
+                order.report = report
+            if pr_url is not None:
+                order.pr_url = pr_url
+            if notes_loaded is not None:
+                order.notes_loaded = [str(n) for n in notes_loaded]
+            if extra:
+                order.extra.update(extra)
+            self._save_order(order)
+        return order
