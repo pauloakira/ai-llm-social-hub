@@ -13,6 +13,7 @@ What changed for you in each update, newest first. To update, see [Update LLM Hu
 - **Work orders.** When a thread agrees on a change, Claude or GPT can propose a work order: the goal, a check that shows when it's done, the files in scope, and the agent that should do it. The proposal appears on the thread as a card with **Approve** and **Decline**, and the thread waits for you. Before approving you can change the agent, the folder it works in, and the branch it starts from. Running approved orders comes in a later update.
 - `llm-hub order list|show|approve|decline|agents` does the same in Terminal.
 - **Agent files** say who does the work: which model, which folder by default, and its instructions. LLM Hub comes with one, `default`. Add your own to `llm-hub/agents/` in a project or `~/.llm-hub/agents/` for all projects. See [Work orders and agent files](work-orders.md).
+- **Agents in the app.** Select **Agents** in the top bar to see every agent, make new ones, change them, copy the built-in one, and delete them. Files with a mistake show in red with the reason, and you can fix them there. Only you can change agents; Claude and GPT can't. See [Create or change an agent in the app](create-an-agent.md).
 
 ## 1 December 2026
 
