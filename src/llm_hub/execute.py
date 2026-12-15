@@ -36,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .orders import AgentDef, WorkOrder, get_agent, normalize_order_id
+from .orders import AgentDef, WorkOrder, normalize_order_id
 from .runner import (CLAUDE_PREFIXES, CODEX_PREFIXES, agent_env, codex_model_settings, find_claude, find_codex,
                      kill_group)
 from .store import HUMAN, Hub, HubError, slugify
@@ -695,9 +695,8 @@ def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | No
     order = hub.order(order_id)
     if order.status != "approved":
         raise HubError(f"{order.id} is {order.status}; only an approved work order can run.")
-    order = hub.verify_approved(order.id)  # still exactly what the human approved
+    order, spec = hub.verify_approved_agent(order.id)  # the order and agent still exactly what the human approved
     drivers = drivers or default_drivers()
-    spec = get_agent(hub.root, order.agent)
     driver = drivers.get(spec.model)
     if driver is None or not driver.exe:
         raise HubError(f"The {spec.model} CLI isn't installed, so the {spec.name} agent can't run.")
@@ -726,7 +725,8 @@ def run_order(
     if lock is None:
         raise HubError(f"{order.id} is already running.")
     try:
-        order = hub.verify_approved(order.id)  # again, now that no other run can start: this is what runs
+        # Again, now that no other run can start: this order and this agent are what runs.
+        order, spec = hub.verify_approved_agent(order.id)
         if order.status != "approved":
             raise HubError(f"{order.id} is {order.status}; only an approved work order can run.")
         return _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change)
