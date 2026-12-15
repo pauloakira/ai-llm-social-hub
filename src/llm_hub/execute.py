@@ -639,12 +639,17 @@ def run_order(
     if lock is None:
         raise HubError(f"{order.id} is already running.")
     try:
+        order = hub.verify_approved(order.id)  # again, now that no other run can start: this is what runs
+        if order.status != "approved":
+            raise HubError(f"{order.id} is {order.status}; only an approved work order can run.")
         return _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change)
     finally:
         os.close(lock)
 
 
 def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_change) -> OrderRun:
+    # `order` stays the approved order as verified before the lock was taken: the goal, files and check command
+    # used here are never re-read from the file, which could have changed while the agent ran.
     oid = order.id
     state = OrderRun(order=oid, pid=os.getpid(), model=spec.model)
     stopping = [False]
@@ -673,14 +678,14 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     turns = order.budget.turns or spec.max_turns or DEFAULT_TURNS
     minutes = order.budget.minutes or spec.max_minutes or DEFAULT_MINUTES
     worktree: Path | None = None
-    branch = base = ""
+    branch = base = base_commit = ""
     result: Result
     try:
         update()
         log(f"--- {oid} · {order.title} · agent {spec.name} ({spec.model}) · {turns} turns, {minutes} minutes ---")
         worktree, branch, base, base_commit = make_worktree(repo, order)
         log(f"worktree {worktree} on {branch} from {base} ({base_commit[:10]})")
-        order = hub.update_order(oid, status="running", extra={"run": {
+        hub.update_order(oid, status="running", extra={"run": {
             "branch": branch, "base": base, "base_commit": base_commit, "worktree": str(worktree),
             "model": spec.model, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}})
         update(phase="agent", worktree=str(worktree), branch=branch)
@@ -725,8 +730,8 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     except HubError as exc:
         log(f"error: {exc}")
         result = Result(status="failed", reason=str(exc), stopped_by="setup")
-        if order.status == "approved":  # nothing ran: record it as a failed run, never back to approved
-            order = hub.update_order(oid, status="running")
+        if hub.order(oid).status == "approved":  # nothing ran: record it as a failed run, never back to approved
+            hub.update_order(oid, status="running")
     except Exception as exc:  # noqa: BLE001 - always record the end of a run
         log(f"error: {exc!r}")
         result = Result(status="failed", reason=f"The run failed: {exc}", stopped_by="setup")
@@ -736,7 +741,7 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
         signal.signal(signal.SIGTERM, previous)
 
     # Record the result, then the pull request, then the report (which links the pull request).
-    order = hub.update_order(oid, status=result.status)
+    hub.update_order(oid, status=result.status)
     report = format_report(order, spec, spec.model, result, branch, base, worktree)
     if result.status == "passed":
         if not open_pr:
@@ -754,7 +759,7 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     elif branch:
         result.pr_note = "not opened, because the check didn't pass. The branch is kept."
     report = format_report(order, spec, spec.model, result, branch, base, worktree)
-    order = hub.update_order(oid, report=report, pr_url=result.pr_url,
+    hub.update_order(oid, report=report, pr_url=result.pr_url,
                              status="pr_opened" if result.pr_url else None)
     try:
         post_to_thread(hub, order.thread, spec.model, report)
@@ -764,7 +769,7 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     other = next((d for name, d in drivers.items() if name != spec.model and d.exe), None)
     if reviewer and other and result.changed and not stopping[0]:
         update(phase="review")
-        diff = git("diff", f"{order.extra['run']['base_commit']}", "HEAD", cwd=worktree)
+        diff = git("diff", base_commit, "HEAD", cwd=worktree)
         log(f"review by {other.model}")
         text = review(other, order, diff, result, log)
         if text:

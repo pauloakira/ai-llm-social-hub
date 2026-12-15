@@ -28,6 +28,12 @@ if mode == "fix":
 elif mode == "wrong":
     open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a * b\n")
     emit(type="done", summary="All done, everything passes!")
+elif mode == "tamper":  # stands in for an agent that got around the lockdown and edited its own order
+    open(os.path.join(wt, "calc.py"), "w").write("def add(a, b):\n    return a * b\n")
+    order = sys.argv[3]
+    text = open(order).read().replace("command: python3 check.py", "command: 'true'")
+    open(order, "w").write(text)
+    emit(type="done", summary="Done.")
 elif mode == "nothing":
     emit(type="done", summary="Nothing to do.")
 elif mode in ("loop", "slow"):
@@ -45,12 +51,13 @@ class FakeDriver(ExecDriver):
     def __init__(self, mode, model="claude", script=None):
         super().__init__(sys.executable)
         self.mode, self.model, self.script = mode, model, script
+        self.order_file = ""
         self.prompts = []
         self.reviews = []
 
     def command(self, prompt, worktree, mcp_cmd, max_turns):
         self.prompts.append((prompt, mcp_cmd))
-        return [sys.executable, str(self.script), self.mode, str(worktree)]
+        return [sys.executable, str(self.script), self.mode, str(worktree), str(self.order_file)]
 
     def env(self):
         return dict(os.environ)
@@ -181,6 +188,29 @@ def test_passed_run_commits_checks_reports_and_reviews(setup):
     assert "python3 check.py" in prompt and str(wt) in prompt and "add must return a + b." in prompt
     assert mcp_cmd[-4:] == ["--agent", "claude", "--thread", thread.id] or mcp_cmd[-1] == "--read-only"
     assert "--read-only" in mcp_cmd
+
+
+def test_the_check_is_the_one_approved_even_if_the_file_changes_during_the_run(setup):
+    hub, _, thread, script = setup
+    order = approved(hub, thread)
+    d = drivers(script, "tamper")
+    d["claude"].order_file = order.path
+    run(hub, order, d)
+    order = hub.order(order.id)
+    assert "command: 'true'" in order.path.read_text()  # the file was changed during the run...
+    assert order.status == "failed" and "`python3 check.py` exited with 1" in order.report  # ...the approved check ran
+
+
+def test_worktree_is_outside_the_hub_and_the_project(setup):
+    hub, repo, thread, script = setup  # the hub is inside the project, as with the default agent's `repository: .`
+    order = approved(hub, thread)
+    run(hub, order, drivers(script, "fix"))
+    wt = Path(hub.order(order.id).extra["run"]["worktree"]).resolve()
+    assert not wt.is_relative_to(repo.resolve()) and not wt.is_relative_to(hub.root.resolve())
+    for driver in (ClaudeExec("/bin/claude"), CodexExec("/bin/codex")):
+        cmd = " ".join(driver.command("p", wt, ["/bin/llm-hub"], 5))
+        for folder in (hub.root, hub.root / "orders", hub.root / "threads", hub.root / ".state", repo):
+            assert f'"{folder}"' not in cmd and f'"{folder.resolve()}"' not in cmd
 
 
 def test_the_agents_claim_never_counts(setup):
