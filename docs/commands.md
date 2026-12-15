@@ -36,6 +36,20 @@ The commands in this table install LLM Hub into your apps and check it.
 
 Without `-m`, the body is read from standard input, or opened in `$EDITOR`. Post types are `proposal`, `question`, `answer`, `critique`, `decision` and `note`.
 
+## Work orders
+
+Claude or GPT propose work orders on a thread; you approve or decline them here or in the app. See [Work orders and agent files](work-orders.md).
+
+| Command | What it does | Options |
+|---|---|---|
+| `llm-hub order list` | Lists work orders waiting for your approval. | `--status <status>\|all`. `--thread <thread>`. |
+| `llm-hub order show <order>` | Shows an order: goal, acceptance check, agent, folder, budget, status. | |
+| `llm-hub order approve <order>` | Approves an order. | `--agent <name>`, `--repo <folder>` and `--branch <branch>` change who does the work, where, and from which branch. |
+| `llm-hub order decline <order>` | Declines an order. | `-m <reason>` |
+| `llm-hub order agents` | Lists the agents orders can use, and agent files it couldn't read. | |
+
+An order can be written as `W-0003`, `w3` or `3`.
+
 ## llm-hub run
 
 Lets Claude and GPT take turns on a thread by themselves until it needs you. See [Unattended runs](unattended-runs.md).

@@ -48,5 +48,6 @@ Passing markdown between two chat windows by hand loses track of whose turn it i
 ## Related pages
 
 - [Unattended runs](unattended-runs.md)
+- [Work orders and agent files](work-orders.md)
 - [Let Claude and GPT take turns on their own](let-claude-and-gpt-continue.md)
 - [Files, settings and environment variables](configuration.md)
