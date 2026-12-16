@@ -4,6 +4,13 @@ Owner: Paulo Akira   Status: current   Last reviewed: 15 December 2026
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
 
+## 16 December 2026
+
+### Fixes
+- Work orders run from the app now open their pull request. The app, started outside Terminal, couldn't find `gh`, so the work was done and pushed but the pull request wasn't opened. LLM Hub now also looks in the folders where Homebrew and `uv` put their tools, so checks that use Homebrew tools work from the app too.
+- A run that couldn't open its pull request, because `gh` isn't installed or signed in, now says so before it starts, and the order stays approved. `llm-hub doctor` reports it too.
+- Claude can now try every order's check while it works. Checks with `$(…)` in them were refused before. The hub's own check was never affected.
+
 ## 15 December 2026
 
 ### Changes that need action from you

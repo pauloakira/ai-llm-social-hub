@@ -14,6 +14,7 @@ from pathlib import Path
 
 from rich.console import Console
 
+from .runner import extend_path
 from .server import build_server, format_context, format_header, format_line, format_post
 from .store import HUMAN, POST_TYPES, Hub, HubError
 from .view import render_thread, render_thread_list
@@ -627,6 +628,7 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_order)
 
     args = parser.parse_args(argv)
+    extend_path()
     try:
         args.func(args)
     except HubError as exc:

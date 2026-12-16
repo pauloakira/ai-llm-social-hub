@@ -117,3 +117,13 @@ def test_runner_agents_report_sign_in():
                                    "gpt": Signed(None)})
     assert [(c.name, c.status) for c in checks] == [("runner · Claude", "warn"), ("runner · GPT", "ok")]
     assert checks[0].detail == "Claude Code isn't signed in." and "claude auth login" in checks[0].fix
+
+
+def test_doctor_says_if_pull_requests_cant_be_opened(monkeypatch):
+    from llm_hub import execute
+
+    monkeypatch.setattr(execute, "find_gh", lambda: None)
+    check = doctor.pull_requests()
+    assert check.status == "warn" and "isn't installed" in check.detail and "gh auth login" in check.fix
+    monkeypatch.setattr(execute, "gh_problem", lambda: None)
+    assert doctor.pull_requests().status == "ok"

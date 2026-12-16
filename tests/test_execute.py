@@ -76,7 +76,7 @@ class FakeDriver(ExecDriver):
         self.prompts = []
         self.reviews = []
 
-    def command(self, prompt, worktree, mcp_cmd, max_turns):
+    def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
         self.prompts.append((prompt, mcp_cmd))
         return [sys.executable, str(self.script), self.mode, str(worktree), str(self.order_file)]
 
@@ -306,13 +306,51 @@ def test_failed_pull_request_keeps_the_pass(setup, tmp_path, monkeypatch):
     hub, _, thread, script = setup
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n")
+    (bin_dir / "gh").write_text("#!/bin/sh\n[ \"$1\" = auth ] && exit 0\necho 'no such repository' >&2\nexit 1\n")
     (bin_dir / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     order = approved(hub, thread)
     run(hub, order, drivers(script, "fix"), open_pr=True)
     order = hub.order(order.id)
     assert order.status == "passed" and order.pr_url is None and "couldn't be opened" in order.report
+
+
+@pytest.mark.parametrize("gh, why", [(None, "isn't installed"), ("#!/bin/sh\nexit 1\n", "isn't signed in")])
+def test_a_run_that_couldnt_open_its_pull_request_doesnt_start(setup, tmp_path, monkeypatch, gh, why):
+    hub, _, thread, script = setup
+    if gh:
+        (tmp_path / "gh").write_text(gh)
+        (tmp_path / "gh").chmod(0o755)
+    monkeypatch.setattr(execute, "find_gh", lambda: str(tmp_path / "gh") if gh else None)
+    order = approved(hub, thread)
+    with pytest.raises(HubError, match=why) as exc:
+        run(hub, order, drivers(script, "fix"), open_pr=True)
+    assert "gh auth login" in str(exc.value) and "--no-pr" in str(exc.value)
+    assert hub.order(order.id).status == "approved"  # nothing ran, the approval is kept
+    run(hub, order, drivers(script, "fix"))  # without a pull request, gh isn't needed
+    assert hub.order(order.id).status == "passed"
+
+
+def test_the_agent_gets_the_approved_check_as_a_script(setup):
+    hub, _, thread, script = setup
+    seen = {}
+
+    class Looks(FakeDriver):
+        def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
+            seen.update(path=check_script, text=check_script.read_text(), mode=check_script.stat().st_mode & 0o777)
+            return super().command(prompt, worktree, mcp_cmd, max_turns)
+
+    check = 'test "$(python3 check.py)" = ok'
+    order = approved(hub, thread, check=check)
+    d = drivers(script, "fix")
+    d["claude"] = Looks("fix", "claude", script)
+    run(hub, order, d)
+    order = hub.order(order.id)
+    assert order.status == "passed"
+    assert seen["text"] == f"#!/bin/sh\n{check}\n" and seen["mode"] == 0o444
+    assert not seen["path"].is_relative_to(Path(order.extra["run"]["worktree"]))  # so the agent can't write it
+    assert f"sh {seen['path']}" in d["claude"].prompts[0][0]
+    assert not seen["path"].exists()  # removed after the run
 
 
 # ---------- budget and stop ----------
@@ -399,6 +437,10 @@ def test_claude_command_is_locked_down(tmp_path):
     sandbox = json.loads(cmd[cmd.index("--settings") + 1])["sandbox"]
     assert sandbox["enabled"] and not sandbox["allowUnsandboxedCommands"]
     assert sandbox["filesystem"] == {"denyRead": ["~/"], "allowRead": [str(wt)], "allowWrite": [str(wt)]}
+    with_check = ClaudeExec("/bin/claude").command("p", wt, ["/bin/llm-hub"], 12, tmp_path / "c.sh")
+    sandbox = json.loads(with_check[with_check.index("--settings") + 1])["sandbox"]
+    assert sandbox["filesystem"] == {"denyRead": ["~/"], "allowRead": [str(wt), str(tmp_path / "c.sh")],
+                                     "allowWrite": [str(wt)]}  # the check script: read, not write
     assert cmd[cmd.index("--max-turns") + 1] == "12" and "--no-session-persistence" in cmd
 
 
@@ -411,6 +453,8 @@ def test_codex_command_is_locked_down(tmp_path, monkeypatch):
     assert "--ignore-user-config" in cmd and "--ephemeral" in cmd
     assert cmd[cmd.index("-C") + 1] == str(wt)
     assert f'permissions.llm_hub_order.filesystem={{":minimal"="read", "{wt}"="write"}}' in cmd
+    with_check = CodexExec("/bin/codex").command("p", wt, ["/bin/llm-hub"], 12, tmp_path / "c.sh")
+    assert f'"{wt}"="write", "{tmp_path / "c.sh"}"="read"}}' in " ".join(with_check)
     assert 'approval_policy="never"' in cmd and 'shell_environment_policy.inherit="core"' in cmd
     assert [c for c in cmd if c.startswith("mcp_servers.")] == [
         'mcp_servers.llm-hub.command="/bin/llm-hub"', 'mcp_servers.llm-hub.args=["serve", "--read-only"]']
@@ -501,7 +545,7 @@ def test_ci_or_out_of_scope_changes_are_never_pushed(setup, tmp_path, monkeypatc
     order = hub.order(order.id)
     assert order.status == "passed" and order.pr_url is None
     assert "not pushed" in order.report and why in order.report and "push it yourself" in order.report
-    assert not calls.exists()
+    assert "pr create" not in calls.read_text()  # only the sign-in was checked, before the run
     assert not git("ls-remote", "--heads", "origin", order.extra["run"]["branch"], cwd=repo)
     assert git("rev-parse", "--verify", order.extra["run"]["branch"], cwd=repo)  # the branch is kept
 

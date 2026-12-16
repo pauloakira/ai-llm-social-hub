@@ -518,3 +518,17 @@ def test_session_store_keeps_a_bounded_list_of_retired_ids(hub):
     assert len(store.data["retired"]["claude"]) == SessionStore.KEEP_RETIRED
     assert store.get("claude", True, hub.root.parent / "elsewhere", 6) is None  # ran in another folder
     assert store.get("claude", True, hub.root.parent, 6)["id"] == f"s{SessionStore.KEEP_RETIRED + 4}"
+
+
+def test_extend_path_adds_tool_folders_after_the_users_own(tmp_path, monkeypatch):
+    from llm_hub import runner
+
+    brew, mine = tmp_path / "brew", tmp_path / "mine"
+    brew.mkdir()
+    mine.mkdir()
+    monkeypatch.setattr(runner, "TOOL_DIRS", (str(brew), str(mine), str(tmp_path / "missing")))
+    monkeypatch.setenv("PATH", f"{mine}:/usr/bin:/bin")
+    runner.extend_path()
+    runner.extend_path()  # adding twice changes nothing
+    assert os.environ["PATH"] == f"{mine}:/usr/bin:/bin:{brew}"
+    assert runner.agent_env()["PATH"] == os.environ["PATH"]  # agents and checks get it too
