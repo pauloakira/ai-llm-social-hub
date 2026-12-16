@@ -389,6 +389,7 @@ def test_work_order_run_button_starts_only_approved_orders(hub, tmp_path, monkey
     from llm_hub import execute
 
     monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(execute, "gh_problem", lambda: None)
     repo = tmp_path / "repo-for-run"
     repo.mkdir()
     def git(*a):
@@ -413,6 +414,10 @@ def test_work_order_run_button_starts_only_approved_orders(hub, tmp_path, monkey
     order = hub.approve_order(order.id, HUMAN)
     resp = client.post(f"/api/orders/{order.id}/run", json={"expected_revision": order.revision - 1})
     assert resp.status_code == 409 and not started
+    monkeypatch.setattr(execute, "gh_problem", lambda: "gh isn't installed")
+    resp = client.post(f"/api/orders/{order.id}/run", json={"expected_revision": order.revision})
+    assert resp.status_code == 400 and "gh isn't installed" in resp.json()["error"] and not started
+    monkeypatch.setattr(execute, "gh_problem", lambda: None)
     resp = client.post(f"/api/orders/{order.id}/run", json={"expected_revision": order.revision})
     assert resp.status_code == 202 and started == [order.id]
     card = client.get(f"/api/threads/{tid}").json()["orders"][0]

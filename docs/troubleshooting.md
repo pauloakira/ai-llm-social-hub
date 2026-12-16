@@ -178,9 +178,13 @@ The check runs in a sandbox that can't read your home folder. If your tools live
 
 The change touches CI configuration or files outside the order's scope, so LLM Hub left the push to you. The report says which files. Review the branch, then push it and open the pull request yourself.
 
+### A run won't start because it can't open its pull request
+
+LLM Hub opens pull requests with GitHub's command-line tool, `gh`. Install it with `brew install gh` and sign in with `gh auth login`, then select **Run** again: the order is still approved. To run the order without a pull request, use `llm-hub order run <order> --no-pr`.
+
 ### The check passed but there's no pull request
 
-The report says why under **Pull request**. Usually `gh` isn't signed in (`gh auth status`), or the project's `origin` isn't on GitHub. The branch is kept: push it and open the pull request yourself.
+The report says why under **Pull request**. Usually the project's `origin` isn't on GitHub, or your `gh` account can't write to it (`gh auth status`). The branch is kept: push it and open the pull request yourself.
 
 ### The agent says it couldn't open a file or reach a website
 

@@ -113,7 +113,7 @@ Run an approved order with **Run** on its card in the app, or with `llm-hub orde
 What happens, in order:
 
 1. **A copy to work in.** LLM Hub checks again that the order is exactly what you approved, then makes a new git worktree of the order's folder on a new branch, `llm-hub/w-0001-<title>`, from the base branch (from `origin` if the folder has one). Worktrees live in `~/.llm-hub/worktrees/`, outside your project and its hub, so the agent can't change your checkout, the order, the thread or the hub's own records.
-2. **The agent works.** The agent's model (Claude Code or Codex) gets the goal, the check, the files in scope and the agent's instructions. It can read the thread but not post to it. It stops when it's done, when the order's turn or time budget runs out, or when you select **Stop** (or run `llm-hub order stop <order>`).
+2. **The agent works.** The agent's model (Claude Code or Codex) gets the goal, the check, the files in scope and the agent's instructions. It can read the thread but not post to it, and it gets a read-only copy of the check to try its work with. It stops when it's done, when the order's turn or time budget runs out, or when you select **Stop** (or run `llm-hub order stop <order>`).
 3. **LLM Hub checks the work.** The hub commits what changed and runs the order's check command, as you approved it, in the worktree itself, inside a sandbox (see [What the check can and can't do](#what-the-check-can-and-cant-do)). Only that result counts. What the agent says about its own work is quoted in the report as its claim, and never decides the result.
 4. **A report.** The hub posts a run report on the thread and keeps it on the order: what changed, whether the check passed and its output, turns and cost, why the agent stopped, and files changed outside the order's scope. A section for memory notes the agent proposes is reserved and empty for now.
 5. **A pull request,** only if the check passed. The hub pushes the branch and opens a pull request with `gh`, linking the order and the thread. If the check failed, the branch and worktree are kept and no pull request is opened. `--no-pr` skips this step.
@@ -123,7 +123,7 @@ What happens, in order:
 
 `llm-hub order status <order>` shows where a run is and where its log is.
 
-If a run can't start, for example because the order's branch already exists, nothing runs and the order stays approved. The card and `llm-hub order status` say why. Fix it and select **Run** again.
+If a run can't start, for example because the order's branch already exists or `gh` isn't signed in, nothing runs and the order stays approved. The card and `llm-hub order status` say why. Fix it and select **Run** again.
 
 Every git command the hub runs after the agent ignores git hooks and fsmonitor, and the push uses `--no-verify`, so hooks the agent wrote (for example in a tracked `.husky/` or `.githooks/` folder) never run.
 

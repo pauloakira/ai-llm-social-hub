@@ -83,6 +83,19 @@ CODEX_PREFIXES = ("OPENAI_", "CODEX_")
 SESSION_VARS = ("ANTHROPIC_BASE_URL",)
 
 
+# Where command-line tools usually live on a Mac. Started outside a terminal (by a desktop app, say), the hub gets
+# only the system folders on PATH, and gh, uv or node can't be found.
+TOOL_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.local/bin")
+
+
+def extend_path() -> None:
+    """Add the usual tool folders that exist to this process's PATH, after what is already there, so the order the
+    user set still wins. What the hub starts (agents, checks, git, gh) inherits it."""
+    have = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    extra = [d for d in map(os.path.expanduser, TOOL_DIRS) if d not in have and os.path.isdir(d)]
+    os.environ["PATH"] = os.pathsep.join(have + extra)
+
+
 def agent_env(prefixes: tuple[str, ...] = ()) -> dict[str, str]:
     """A minimal environment for an agent CLI: the basics plus the agent's own settings, never the user's other
     variables (which may hold secrets). Started from inside a Claude Code session (CLAUDECODE is set), the runner

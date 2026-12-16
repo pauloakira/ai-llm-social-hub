@@ -29,6 +29,8 @@ import json
 import os
 import re
 import selectors
+import shlex
+import shutil
 import signal
 import subprocess
 import time
@@ -87,6 +89,8 @@ The hub will run this command in your folder after you finish, and only its exit
 ```
 {check_command}
 ```
+
+To run that same command yourself, use exactly `{check_run}`. It is a read-only copy; changing it changes nothing.
 {files}
 ## How this run works
 
@@ -144,7 +148,8 @@ class ExecDriver:
     def __init__(self, exe: str | None):
         self.exe = exe
 
-    def command(self, prompt: str, worktree: Path, mcp_cmd: list[str], max_turns: int) -> list[str]:
+    def command(self, prompt: str, worktree: Path, mcp_cmd: list[str], max_turns: int,
+                check_script: Path | None = None) -> list[str]:
         raise NotImplementedError
 
     def env(self) -> dict[str, str]:
@@ -176,13 +181,14 @@ class ExecDriver:
         return cls(self.model, self.exe).login_problem()
 
 
-def claude_settings(worktree: Path) -> dict:
+def claude_settings(worktree: Path, check_script: Path | None = None) -> dict:
     """Claude Code's OS sandbox for shell commands: write only the worktree, read nothing else in the home folder,
     no network, and no way around it. Edit/Write/Read tools are kept to the working folder by acceptEdits mode, which
-    an unattended run can't widen (a permission prompt nobody answers is a refusal)."""
+    an unattended run can't widen (a permission prompt nobody answers is a refusal). `check_script` can be read too."""
     wt = str(worktree)
+    readable = [wt, *([str(check_script)] if check_script else [])]
     return {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False,
-                        "filesystem": {"denyRead": ["~/"], "allowRead": [wt], "allowWrite": [wt]}}}
+                        "filesystem": {"denyRead": ["~/"], "allowRead": readable, "allowWrite": [wt]}}}
 
 
 class ClaudeExec(ExecDriver):
@@ -190,13 +196,13 @@ class ClaudeExec(ExecDriver):
     native_turn_limit = True
     TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "Bash")
 
-    def command(self, prompt, worktree, mcp_cmd, max_turns):
+    def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
         mcp = {"mcpServers": {"llm-hub": {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}
         return [self.exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
                 "--tools", ",".join(self.TOOLS), "--allowedTools", "mcp__llm-hub__read_thread",
                 "--permission-mode", "acceptEdits", "--setting-sources", "",
-                "--settings", json.dumps(claude_settings(worktree)),
+                "--settings", json.dumps(claude_settings(worktree, check_script)),
                 "--max-turns", str(max_turns), "--no-session-persistence"]
 
     def env(self):
@@ -248,10 +254,13 @@ class CodexExec(ExecDriver):
             cmd += ["-c", f"{key}={json.dumps(value)}"]
         return cmd
 
-    def command(self, prompt, worktree, mcp_cmd, max_turns):
+    def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
         # The profile lets the shell read system files (":minimal") and read and write the worktree, nothing else,
         # with no network. --ignore-user-config keeps the user's other MCP servers out (codex app-server can't).
-        return [*self._base(worktree, {":minimal": "read", str(worktree): "write"}),
+        readable = {":minimal": "read", str(worktree): "write"}
+        if check_script:
+            readable[str(check_script)] = "read"
+        return [*self._base(worktree, readable),
                 "-c", f"mcp_servers.llm-hub.command={json.dumps(mcp_cmd[0])}",
                 "-c", f"mcp_servers.llm-hub.args={json.dumps(mcp_cmd[1:])}", prompt]
 
@@ -477,6 +486,17 @@ def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str]:
     return path.resolve(), branch, base, git("rev-parse", "HEAD", cwd=path)
 
 
+def write_check_script(worktree: Path, command: str) -> Path:
+    """The approved check as a script beside the worktree, where the agent can read it but not write it. Claude Code
+    refuses shell it can't analyse (`test "$(...)"`) when nobody is there to allow it, so the agent couldn't try the
+    check as written. Only the agent uses this copy: the hub runs the command from the approved order."""
+    path = worktree.with_name(worktree.name + ".check.sh")
+    path.unlink(missing_ok=True)
+    path.write_text(f"#!/bin/sh\n{command}\n")
+    path.chmod(0o444)
+    return path
+
+
 def commit_changes(worktree: Path, order: WorkOrder, model: str) -> bool:
     """Commit everything the agent left in the worktree. Returns whether there was anything to commit."""
     git("add", "-A", cwd=worktree)
@@ -553,7 +573,6 @@ def run_check(command: str, worktree: Path, *, extra_read: list[str] | None = No
               child: list | None = None) -> tuple[int, str]:
     """The acceptance check, run by the hub in the worktree inside a sandbox, because what it executes (tests,
     scripts) was just written by the agent. The human approved the command with the order."""
-    import shutil
     import tempfile
 
     if not Path(SANDBOX_EXEC).exists():
@@ -600,6 +619,25 @@ def push_blockers(changed: list[str], files: list[str]) -> list[str]:
     return reasons
 
 
+def find_gh() -> str | None:
+    """GitHub's command-line tool, which opens the pull request."""
+    return shutil.which("gh")
+
+
+def gh_problem() -> str | None:
+    """Why a pull request can't be opened from this Mac, or None. Reads the saved sign-in, without the network."""
+    exe = find_gh()
+    if not exe:
+        return "GitHub's command-line tool, gh, isn't installed. Install it (brew install gh), then run: gh auth login"
+    try:
+        # Prints the token: only the exit code is looked at.
+        signed_in = subprocess.run([exe, "auth", "token"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        signed_in = False
+    return None if signed_in else "GitHub's command-line tool, gh, isn't signed in. Run: gh auth login"
+
+
 def open_pull_request(worktree: Path, order: WorkOrder, branch: str, base: str, report: str) -> str:
     """Push the branch and open a pull request; returns its URL."""
     git("push", "--quiet", "--no-verify", "-u", "origin", f"{branch}:{branch}", cwd=worktree, timeout=300)
@@ -608,7 +646,7 @@ def open_pull_request(worktree: Path, order: WorkOrder, branch: str, base: str, 
             f"## Goal\n\n{order.goal}\n\n## Acceptance check\n\n{order.check.description}\n\n"
             f"```\n{order.check.command}\n```\n\nThe hub ran it after the agent finished, and it passed.\n\n"
             f"<details><summary>Run report</summary>\n\n{report}\n\n</details>\n")
-    out = subprocess.run(["gh", "pr", "create", "--base", base, "--head", branch, "--title", order.title,
+    out = subprocess.run([find_gh() or "gh", "pr", "create", "--base", base, "--head", branch, "--title", order.title,
                           "--body", body], cwd=worktree, capture_output=True, text=True, timeout=120,
                          env={**os.environ, **GIT_ENV})
     if out.returncode != 0:
@@ -688,9 +726,10 @@ def review(driver: ExecDriver, order: WorkOrder, diff: str, result: Result, log)
     return driver.review_text(proc.stdout) or None
 
 
-def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | None = None):
+def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | None = None, *, open_pr: bool = True):
     """Everything that must hold before an order runs; raises HubError with what to do. Returns
-    (hub, order, agent, driver, drivers)."""
+    (hub, order, agent, driver, drivers). With `open_pr`, that includes being able to open the pull request, so a
+    missing tool shows up before the agent does the work."""
     hub = Hub(hub_root)
     order = hub.order(order_id)
     if order.status != "approved":
@@ -704,6 +743,9 @@ def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | No
         raise HubError(problem)
     if not order.repository or not Path(order.repository).is_dir():
         raise HubError(f"{order.id} has no repository folder to work in ({order.repository}).")
+    if open_pr and (problem := gh_problem()):
+        raise HubError(f"{order.id} can't open its pull request. {problem}. To run it without a pull request: "
+                       f"llm-hub order run {order.id} --no-pr")
     if runner_pid(hub.root, order.id) is not None:
         raise HubError(f"{order.id} is already running.")
     return hub, order, spec, driver, drivers
@@ -720,7 +762,7 @@ def run_order(
     on_change: Callable[[OrderRun], None] | None = None,
 ) -> OrderRun:
     """Run an approved work order to the end. Refuses any other status, or an order changed since approval."""
-    hub, order, spec, driver, drivers = preflight(hub_root, order_id, drivers)
+    hub, order, spec, driver, drivers = preflight(hub_root, order_id, drivers, open_pr=open_pr)
     lock = take_lock(hub.root, order.id)
     if lock is None:
         raise HubError(f"{order.id} is already running.")
@@ -781,15 +823,20 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
             "model": spec.model, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}})
         update(phase="agent", worktree=str(worktree), branch=branch)
 
+        check_script = write_check_script(worktree, order.check.command)
         prompt = PROMPT.format(
             oid=oid, thread=order.thread, agent=spec.name, instructions=spec.instructions, title=order.title,
             goal=order.goal, check_description=order.check.description, check_command=order.check.command,
+            check_run=f"sh {shlex.quote(str(check_script))}",
             files=("\n**Files in scope:** " + ", ".join(f"`{f}`" for f in order.files) + "\n") if order.files else "",
             worktree=worktree, branch=branch, turns=turns, minutes=minutes)
         mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", spec.model, "--thread", order.thread,
                    "--read-only"]
-        events, stopped_by = _run_agent(driver, prompt, worktree, mcp_cmd, turns, minutes * 60, stopping, child,
-                                        log, lambda n: update(turns=n, agent_pgid=state.agent_pgid))
+        try:
+            events, stopped_by = _run_agent(driver, prompt, worktree, mcp_cmd, turns, minutes * 60, stopping, child,
+                                            log, lambda n: update(turns=n, agent_pgid=state.agent_pgid), check_script)
+        finally:
+            check_script.unlink(missing_ok=True)
         update(agent_pgid=0)
         outcome = driver.outcome(events)
         if not driver.native_turn_limit:
@@ -893,10 +940,10 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
 
 
 def _run_agent(driver: ExecDriver, prompt: str, worktree: Path, mcp_cmd: list[str], turns: int, seconds: int,
-               stopping: list[bool], child: list, log, on_turns) -> tuple[list[dict], str]:
+               stopping: list[bool], child: list, log, on_turns, check_script: Path | None = None) -> tuple[list[dict], str]:
     """Run the agent until it ends, uses its budget or is stopped. Returns its events and why it ended."""
     events: list[dict] = []
-    proc = subprocess.Popen(driver.command(prompt, worktree, mcp_cmd, turns), cwd=worktree,
+    proc = subprocess.Popen(driver.command(prompt, worktree, mcp_cmd, turns, check_script), cwd=worktree,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             start_new_session=True, env=driver.env())
     child[:] = [proc]

@@ -174,7 +174,9 @@ def test_bundled_skills_and_zips(tmp_path):
 
 
 def test_setup_never_registers_a_temporary_environment(monkeypatch, tmp_path):
-    from llm_hub import cli
+    from llm_hub import cli, runner
+
+    monkeypatch.setattr(runner, "TOOL_DIRS", ())  # don't find this machine's own install
 
     cache = tmp_path / ".cache" / "uv" / "archive-v0" / "abc" / "bin"
     real = tmp_path / "local" / "bin"

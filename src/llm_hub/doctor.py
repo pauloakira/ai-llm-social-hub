@@ -199,6 +199,15 @@ def runner_agents(agents: dict | None = None) -> list[Check]:
     return checks
 
 
+def pull_requests() -> Check:
+    """Whether a work order's run can open its pull request."""
+    from . import execute
+
+    if problem := execute.gh_problem():
+        return Check("work orders · GitHub", "warn", problem.split(". ")[0] + ".", problem)
+    return Check("work orders · GitHub", "ok", f"can open pull requests ({execute.find_gh()})")
+
+
 def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve: Callable[[], Path]) -> list[Check]:
     if not command:
         return [Check("llm-hub command", "fail", "no permanent install found",
@@ -215,4 +224,5 @@ def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve:
         checks += runner_agents()
     except Exception as exc:
         checks.append(Check("runner", "warn", f"{type(exc).__name__}: {exc}"[:200]))
+    checks.append(pull_requests())
     return checks
