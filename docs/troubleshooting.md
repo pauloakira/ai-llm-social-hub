@@ -172,7 +172,7 @@ An earlier attempt left the order's branch in the project. Nothing ran and the o
 
 ### The check fails with "Operation not permitted" or can't find a command
 
-The check runs in a sandbox that can't read your home folder. If your tools live there (`uv`, `pyenv`, `nvm`), add their folders to `check_read_paths` in `hub.yaml`. See [What the check can and can't do](work-orders.md#what-the-check-can-and-cant-do).
+The check runs in a sandbox that can't read your home folder. If your tools live there (`uv`, `pyenv`, `nvm`), add their folders to `check_read_paths` in `hub.yaml`. When you select **Run** in the app, the check finds tools in the system folders, Homebrew's folders and `~/.local/bin`; for a tool installed elsewhere, such as `node` from `nvm`, ask for a check that uses its full path. See [What the check can and can't do](work-orders.md#what-the-check-can-and-cant-do).
 
 ### The check passed but the branch wasn't pushed
 
