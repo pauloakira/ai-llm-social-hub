@@ -355,3 +355,12 @@ textarea.mono { font-family: var(--mono); font-size: 13px; width: 100%; }
 .seat-row { display: grid; grid-template-columns: 8rem 6rem 1fr auto; gap: 6px; align-items: center; }
 .seats-field summary { cursor: pointer; }
 .post.join .content > .md { color: var(--muted); }
+
+/* review rounds */
+.round { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 12px 14px; margin: 16px 0; }
+.round-head { display: flex; align-items: center; gap: 8px; }
+.round-head h2 { font-size: 14px; margin: 0; }
+.round-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); }
+.round-row .head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.round-row details summary { cursor: pointer; font-size: 13px; color: var(--accent-text); margin-top: 4px; }
+.round-hint { margin-top: 6px; }

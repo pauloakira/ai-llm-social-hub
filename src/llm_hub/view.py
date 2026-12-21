@@ -115,6 +115,21 @@ def render_post(post: Post) -> Panel:
     )
 
 
+def render_round(thread: Thread, status: dict | None) -> RenderableType | None:
+    """The open review round: who was asked, who has answered, who hasn't (never the answers themselves: this view
+    can end up in an agent's terminal)."""
+    if not status:
+        return None
+    line = Text.assemble(("Review round ", "bold"), _name(status["asker"]), f" asked about {status['question']}: ")
+    for i, name in enumerate(status["asked"]):
+        line.append(", " if i else "")
+        line.append_text(_name(name))
+        line.append(" ✓" if name in status["answered"] else " …", style="green" if name in status["answered"] else "grey50")
+    line.append(f"\nAnswers stay hidden until the last one is in. End it early: llm-hub end-round {thread.id}",
+                style="grey62")
+    return line
+
+
 def render_footer(thread: Thread) -> RenderableType:
     m = thread.meta
     if m.get("status") != "open":
@@ -122,13 +137,15 @@ def render_footer(thread: Thread) -> RenderableType:
     if m.get("awaiting") == HUMAN:
         return Text.assemble(
             ("◀ Your turn. ", "bold deep_sky_blue1"),
-            (f"llm-hub post {thread.id} --to <{'|'.join(thread.seats) or 'claude|gpt|gemini'}> -m \"...\"", "grey62"),
+            (f"llm-hub post {thread.id} --to <{'|'.join(thread.seats) or 'claude|gpt|gemini'}> -m \"...\"  "
+             "(several, e.g. claude+gemini, for a review round)", "grey62"),
         )
     return Text.assemble("Waiting for ", _name(str(m.get("awaiting"))), ".")
 
 
 def render_thread(
-    thread: Thread, posts: list[Post] | None = None, repo_url: str | None = None, hidden_note: str | None = None
+    thread: Thread, posts: list[Post] | None = None, repo_url: str | None = None, hidden_note: str | None = None,
+    round_status: dict | None = None,
 ) -> Group:
     posts = thread.posts if posts is None else posts
     parts: list[RenderableType] = [render_header(thread, repo_url)]
@@ -138,7 +155,10 @@ def render_thread(
     if hidden_note:
         parts.append(Rule(hidden_note, style="grey42"))
     parts += [render_post(p) for p in posts] or [Text("No new posts.", style="italic grey50")]
-    parts.append(render_footer(thread))
+    if rnd := render_round(thread, round_status):
+        parts.append(rnd)
+    else:
+        parts.append(render_footer(thread))
     return Group(*parts)
 
 

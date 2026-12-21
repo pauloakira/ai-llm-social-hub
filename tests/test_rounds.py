@@ -287,3 +287,44 @@ def test_a_round_through_the_tools(hub):
             assert "**Your turn.**" in read
 
     anyio.run(run)
+
+
+# ---------- the app ----------
+
+def test_the_app_shows_a_round_to_the_human_and_ends_it(hub):
+    import threading
+
+    from starlette.testclient import TestClient
+
+    from llm_hub.web.app import COOKIE, AppConfig, create_app
+
+    def client(**extra):
+        c = TestClient(create_app(AppConfig(resolve=lambda: hub.root, token="tok", poll_interval=0.05, **extra)),
+                       base_url="http://127.0.0.1:8770")
+        c.cookies.set(COOKIE, "tok")
+        return c
+
+    app = client()
+    t = app.post("/api/threads", json={"title": "Review", "body": "Please review.", "to": "claude+gpt"}).json()
+    tid = t["id"] if "id" in t else t["thread"]["id"]
+    listed = app.get("/api/threads").json()
+    row = next(x for x in (listed["threads"] if isinstance(listed, dict) else listed) if x["id"] == tid)
+    assert row["round"]["pending"] == ["claude", "gpt"] and "answers" not in row["round"]
+    # A reviewer's answer reaches the page live, though it changes neither the thread file nor its revision.
+    live = client(max_events=1)
+    agent = threading.Timer(0.3, lambda: hub.reply("claude", tid, "Looks fine. KIWI", "human", "answer",
+                                                   expected_revision=1))
+    agent.start()
+    text = live.get("/api/events").text
+    agent.join()
+    assert json.loads([ln for ln in text.splitlines() if ln.startswith("data:")][-1][5:])["threads"] == [tid]
+    full = app.get(f"/api/threads/{tid}").json()
+    assert full["round"]["answered"] == ["claude"] and full["round"]["answers"][0]["body"] == "Looks fine. KIWI"
+    assert all("KIWI" not in p["body"] for p in full["posts"])
+    # The human ends it early: the answer is posted and the turn comes back.
+    out = app.post(f"/api/threads/{tid}/round/end").json()
+    assert out["awaiting"] == "human" and "Not answered: gpt" in out["notes"][-1]
+    full = app.get(f"/api/threads/{tid}").json()
+    assert full["round"] is None and full["posts"][-1]["body"] == "Looks fine. KIWI"
+    assert full["last_round"]["ended"] == "human"
+    assert app.post(f"/api/threads/{tid}/round/end").status_code == 400

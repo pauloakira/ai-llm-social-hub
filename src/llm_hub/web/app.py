@@ -98,7 +98,22 @@ def _thread_summary(hub: Hub, thread: Thread) -> dict:
         "unread": len(hub.unread(HUMAN, thread)),
         "last": {"author": last.author, "ts": last.ts, "preview": " ".join(last.body.split())[:140]} if last else None,
         "run": _run(hub, thread.id),
+        "round": _round(hub, thread),
+        "last_round": thread.meta.get("last_round") if isinstance(thread.meta.get("last_round"), dict) else None,
     }
+
+
+def _round(hub: Hub, thread: Thread, answers: bool = False) -> dict | None:
+    """The open review round: who asked, who was asked, who has answered; with `answers`, the answers themselves
+    (only ever for the human, who sees everything)."""
+    status = hub.round_status(thread)
+    if not status:
+        return None
+    out = {k: status[k] for k in ("asker", "asked", "question", "answered", "pending")}
+    if answers:
+        out["answers"] = [{"author": a["author"], "type": a.get("type", "answer"), "ts": a.get("ts"),
+                           "body": a.get("body", ""), "re": a.get("re")} for a in status["answers"]]
+    return out
 
 
 def _seats(hub: Hub, thread: Thread) -> list[dict]:
@@ -139,6 +154,7 @@ def _thread_full(hub: Hub, thread: Thread, first_unread: str | None) -> dict:
         "first_unread": first_unread,
         "orders": [_order(o) for o in hub.orders(thread=thread.id)],
         "check_read_paths": _check_read_paths(hub),
+        "round": _round(hub, thread, answers=True),
     }
 
 
@@ -359,6 +375,11 @@ def create_app(config: AppConfig) -> Starlette:
             str(data.get("type") or "note"), data.get("re") or None,
         )
         return JSONResponse({"post": _post(post), "revision": thread.revision, "notes": notes}, status_code=201)
+
+    async def end_round(request: Request) -> Response:
+        current = hub()
+        thread, notes = current.end_round(request.path_params["tid"])
+        return JSONResponse({"revision": thread.revision, "awaiting": thread.meta["awaiting"], "notes": notes})
 
     async def update_context(request: Request) -> Response:
         current = hub()
@@ -587,7 +608,11 @@ def create_app(config: AppConfig) -> Starlette:
             files = [*(Path(root) / "threads").glob("T-*.md"), *runner.runs_dir(Path(root)).glob("T-*.json"),
                      *execute.runs_dir(Path(root)).glob("W-*.json"),
                      *(Path(root) / "orders").glob("W-*.md")]
-            return (str(root), tuple(sorted((p.name, p.stat().st_mtime_ns) for p in files)))
+            entries = [(p.name, p.stat().st_mtime_ns) for p in files]
+            # Answers in a review round change neither the thread file nor its revision: watch them too.
+            rounds = Hub(Path(root))._round_path("T-0000").parent
+            entries += [(f"{p.stem}.round", p.stat().st_mtime_ns) for p in rounds.glob("T-*.json")]
+            return (str(root), tuple(sorted(entries)))
         except (HubError, OSError):
             return ("", ())
 
@@ -676,6 +701,7 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads/{tid}/context", api(update_context), methods=["POST"]),
         Route("/api/threads/{tid}/seats", api(set_seats), methods=["POST"]),
         Route("/api/threads/{tid}/resolve", api(resolve), methods=["POST"]),
+        Route("/api/threads/{tid}/round/end", api(end_round), methods=["POST"]),
         Route("/api/threads/{tid}/run", api(start_run), methods=["POST"]),
         Route("/api/threads/{tid}/run/stop", api(stop_run), methods=["POST"]),
         Route("/api/threads/{tid}/chat-context", api(get_chat_context)),

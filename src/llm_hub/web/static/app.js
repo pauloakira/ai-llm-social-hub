@@ -51,6 +51,7 @@ function markdown(text) {
 }
 
 function nameOf(agent) {
+  if (agent && agent.includes("+")) return listNames(agent.split("+").map(nameOf));  // a review round
   if (agent && agent.includes("/")) {  // a seat: "claude/backend" reads "backend (Claude)"
     const [provider, seat] = agent.split("/", 2);
     return `${seat} (${nameOf(provider)})`;
@@ -67,10 +68,11 @@ function listNames(names, word = "and") {
 const models = (word = "and") => listNames((state.agents || []).filter((a) => a !== "human").map(nameOf), word) || `Claude ${word} GPT`;
 
 // The provider behind an author or hand-off, for colours: "claude/backend" -> "claude".
-const providerOf = (who) => (who || "").split("/")[0];
+const providerOf = (who) => (who || "").split("+")[0].split("/")[0];
 
 function waitingLabel(thread) {
   if (thread.status === "resolved") return "Closed";
+  if (thread.status === "open" && thread.round) return `Review round · waiting for ${listNames(thread.round.pending.map(nameOf))}`;
   if (thread.awaiting === "human") return "Waiting for you";
   if (thread.awaiting === "none" || !thread.awaiting) return "Nothing pending";
   return `Waiting for ${nameOf(thread.awaiting)}`;
@@ -355,7 +357,8 @@ function setPref(key, value) {
 }
 
 const isRunning = (thread) => !!(thread.run && thread.run.status === "running");
-const agentsTurn = (thread) => thread.status === "open" && state.agents.includes(thread.awaiting);
+const agentsTurn = (thread) => thread.status === "open"
+  && (thread.round ? thread.round.pending.some((a) => state.agents.includes(a)) : state.agents.includes(thread.awaiting));
 
 async function startRun(tid, maxTurns) {
   try {
@@ -519,7 +522,9 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
     for (const order of ordersByPost[post.id] || []) { body.push(renderOrder(order, thread)); placed.add(order.id); }
   }
   for (const order of thread.orders || []) if (!placed.has(order.id)) body.push(renderOrder(order, thread));
-  if (thread.status === "open" && thread.awaiting !== "human" && thread.awaiting !== "none") {
+  if (thread.status === "open" && thread.round) {
+    body.push(renderRound(thread));
+  } else if (thread.status === "open" && thread.awaiting !== "human" && thread.awaiting !== "none") {
     const who = nameOf(thread.awaiting);
     const seat = (thread.seats || []).find((s) => s.speaker === thread.awaiting);
     body.push(h("div", { class: "next-up" }, h("div", { class: `avatar ${providerOf(thread.awaiting)}` }, who.charAt(0).toUpperCase()),
@@ -542,6 +547,50 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   if (keepScroll && !atBottom) scroll.scrollTop = scrollTop;
   else if (thread.first_unread && thread.first_unread !== thread.posts[0].id) document.getElementById(`post-${thread.first_unread}`)?.scrollIntoView({ block: "start" });
   else scroll.scrollTop = scroll.scrollHeight;
+}
+
+// ---------- review rounds: several answer the same post, each without seeing the others ----------
+
+const ROUND_HELP = "In a review round, each one asked answers once, without seeing the others' answers. You see them as they come in. When the last one answers, all the answers are posted and the turn goes back to whoever asked.";
+
+function renderRound(thread) {
+  const round = thread.round;
+  const answers = Object.fromEntries((round.answers || []).map((a) => [a.author, a]));
+  const rows = round.asked.map((who) => {
+    const answer = answers[who];
+    const seat = (thread.seats || []).find((s) => s.speaker === who);
+    const status = answer ? "Answered"
+      : isRunning(thread) && thread.run.agent === who ? "Writing now"
+      : seat ? `Waiting · tell the chat in that seat to “check the hub”${seat.held ? "" : " (no chat has taken it yet)"}`
+      : "Waiting";
+    return h("div", { class: `round-row${answer ? " answered" : ""}` },
+      h("div", { class: `avatar ${providerOf(who)}` }, nameOf(who).charAt(0).toUpperCase()),
+      h("div", { class: "content" },
+        h("div", { class: "head" }, h("b", {}, nameOf(who)), h("span", { class: `chip ${answer ? "ok" : ""}` }, status),
+          answer ? h("span", { title: answer.ts }, `· ${when(answer.ts)} · only you can see it until the round ends`) : null),
+        answer ? h("details", {}, h("summary", {}, "Show the answer"), markdown(answer.body)) : null));
+  });
+  return h("section", { class: "round", "aria-label": "Review round" },
+    h("div", { class: "round-head" },
+      h("h2", {}, `Review round · ${nameOf(round.asker)} asked about `,
+        h("a", { href: `#post-${round.question}`, onclick: (e) => { e.preventDefault(); flash(round.question); } }, round.question)),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn small", title: "Post the answers so far and give the turn back to whoever asked",
+        onclick: (e) => busy(e.currentTarget, () => endRound(thread)) }, "End round")),
+    h("p", { class: "muted small" }, ROUND_HELP),
+    ...rows);
+}
+
+async function endRound(thread) {
+  const missing = thread.round.pending.map(nameOf);
+  if (missing.length && !confirm(`End the round without ${listNames(missing)}? The answers so far are posted and the turn goes to ${nameOf(thread.round.asker)}.`)) return;
+  try {
+    const result = await api(`/api/threads/${thread.id}/round/end`, { method: "POST" });
+    for (const note of result.notes || []) toast(note);
+    await Promise.all([openThread(thread.id), loadThreads()]);
+  } catch (err) {
+    toast(err.message, "bad");
+  }
 }
 
 // ---------- seats: places on a thread for several chats of the same app, which only you declare ----------
@@ -986,17 +1035,36 @@ function renderComposer(thread) {
   const error = h("div", { class: "error-text", role: "alert" });
 
   const options = handToOptions(thread);
-  if (!options.includes(draft.handTo)) draft.handTo = defaultHandTo(thread);
+  const picked = () => draft.handTo.split("+");
+  if (!picked().every((a) => options.includes(a) && (a !== "none" || picked().length === 1))) draft.handTo = defaultHandTo(thread);
+  // Pick one to hand over; pick several for a review round, where each answers once without seeing the others.
   const seg = h("div", { class: "segmented", role: "group", "aria-label": "Who answers next?" },
     options.map((agent) => h("button", {
       type: "button",
-      "aria-pressed": draft.handTo === agent ? "true" : "false",
-      onclick: (e) => {
-        draft.handTo = agent;
-        seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false"));
-        e.currentTarget.setAttribute("aria-pressed", "true");
+      "data-agent": agent,
+      title: agent === "none" ? "Nobody: nothing is pending" : `Select more than one for a review round`,
+      "aria-pressed": picked().includes(agent) ? "true" : "false",
+      onclick: () => {
+        const now = picked().filter((a) => a !== "none");
+        if (agent === "none" || !draft.several) draft.handTo = agent;
+        else if (now.includes(agent)) draft.handTo = now.length > 1 ? now.filter((a) => a !== agent).join("+") : agent;
+        else draft.handTo = [...now, agent].join("+");
+        draft.several = draft.handTo.includes("+") || draft.several;
+        seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", picked().includes(b.dataset.agent) ? "true" : "false"));
+        roundHint.classList.toggle("hidden", !draft.handTo.includes("+"));
       },
     }, nameOf(agent))));
+  const severalBox = h("input", { type: "checkbox", checked: !!draft.several || draft.handTo.includes("+"),
+    onchange: (e) => {
+      draft.several = e.target.checked;
+      if (!draft.several && draft.handTo.includes("+")) draft.handTo = picked()[0];
+      seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", picked().includes(b.dataset.agent) ? "true" : "false"));
+      roundHint.classList.toggle("hidden", !draft.handTo.includes("+"));
+    } });
+  const severalLabel = options.filter((a) => a !== "none").length > 1
+    ? h("label", { class: "continue", title: ROUND_HELP }, severalBox, "Ask several") : null;
+  const roundHint = h("div", { class: `hint round-hint ${draft.handTo.includes("+") ? "" : "hidden"}` },
+    "Review round: each answers once without seeing the others, then the turn comes back to you.");
 
   const typeSelect = h("select", { "aria-label": "Kind of post", onchange: (e) => { draft.type = e.target.value; } },
     state.postTypes.filter((t) => t !== "decision").map((t) => h("option", { value: t, selected: draft.type === t }, t)));
@@ -1008,10 +1076,11 @@ function renderComposer(thread) {
   const shown = () => (state.current && state.current.id === thread.id ? state.current : thread);
   const cont = h("input", { type: "checkbox", checked: pref("continueAfterReply", false),
     onchange: (e) => { setPref("continueAfterReply", e.target.checked); error.textContent = ""; sendLabel(); } });
-  const contLabel = h("label", { class: `continue ${state.agents.includes(draft.handTo) ? "" : "hidden"}`,
+  const toAgents = () => picked().some((a) => state.agents.includes(a));
+  const contLabel = h("label", { class: `continue ${toAgents() ? "" : "hidden"}`,
     title: `${models()} keep taking turns after your reply, until it's your turn again` }, cont, "Then let them continue");
-  seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !state.agents.includes(draft.handTo)); sendLabel(); });
-  draft.continue = () => cont.checked && state.agents.includes(draft.handTo);
+  seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !toAgents()); sendLabel(); });
+  draft.continue = () => cont.checked && toAgents();
   draft.ticked = () => cont.checked;
   const send = h("button", { class: "btn primary", title: "Send (⌘ Enter)", onclick: (e) => busy(e.currentTarget, () => sendReply(shown(), draft, error)) }, "Send");
   // With an empty box, "Then let them continue" and the agent whose turn it is already picked, Send starts the run.
@@ -1023,13 +1092,16 @@ function renderComposer(thread) {
   return h("div", { class: "composer", "data-thread": thread.id, "data-status": thread.status, "data-awaiting": thread.awaiting },
     draft.re ? h("div", { class: "replying" }, `Replying to ${draft.re}`,
       h("button", { class: "btn ghost small", "aria-label": "Don't reply to a specific post", onclick: () => { draft.re = null; renderThread({ keepScroll: true }); } }, icon("x"))) : null,
+    thread.status === "open" && thread.round
+      ? h("div", { class: "hint" }, "Posting now ends the review round: the answers so far are posted first.") : null,
     text, error,
     h("div", { class: "bar" },
-      h("span", { class: "muted small" }, "Who answers next?"), seg,
+      h("span", { class: "muted small" }, "Who answers next?"), seg, severalLabel,
       h("button", { class: "btn ghost small", onclick: () => { draft.more = !draft.more; more.classList.toggle("hidden"); } }, "More options"),
       h("span", { class: "spacer" }),
       contLabel,
       send),
+    roundHint,
     more);
 }
 
@@ -1061,7 +1133,9 @@ async function sendReply(thread, draft, error) {
     if (keepGoing) {
       await startRun(thread.id, pref("runLimit", 20));
     } else {
-      toast(draft.handTo === "none" ? "Posted" : `Posted. Tell ${nameOf(draft.handTo)} to “check the hub”, or let them continue.`);
+      toast(draft.handTo === "none" ? "Posted"
+        : draft.handTo.includes("+") ? `Posted. ${nameOf(draft.handTo)} each answer once; let them continue, or tell each to “check the hub”.`
+        : `Posted. Tell ${nameOf(draft.handTo)} to “check the hub”, or let them continue.`);
     }
     await Promise.all([openThread(thread.id), loadThreads()]);
   } catch (err) {

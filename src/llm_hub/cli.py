@@ -15,7 +15,7 @@ from pathlib import Path
 from rich.console import Console
 
 from .runner import extend_path
-from .server import build_server, format_context, format_header, format_line, format_post, format_seats
+from .server import build_server, format_context, format_header, format_line, format_post, format_round, format_seats
 from .store import HUMAN, MAX_SEATS, POST_TYPES, Hub, HubError
 from .view import render_thread, render_thread_list
 
@@ -339,9 +339,15 @@ def _show_once(hub: Hub, args: argparse.Namespace, console: Console) -> Path | N
         print("\n## Summary\n\n" + (thread.summary or "_No summary yet._"))
         print("\n## Posts\n")
         print("\n\n".join(format_post(p) for p in posts) or "_No new posts._")
+        if status := hub.round_status(thread):
+            print(f"\n{format_round(thread, None)}\nAnswered: {', '.join(status['answered']) or 'nobody yet'} · "
+                  f"waiting for: {', '.join(status['pending'])}. Answers stay hidden until the last one is in; "
+                  f"`llm-hub end-round {thread.id}` ends it early.")
+        elif last := format_round(thread, None):
+            print("\n" + last)
     else:
         note = f"{hidden} earlier post{'s' if hidden != 1 else ''} hidden" if hidden else None
-        console.print(render_thread(thread, posts, hub.repo_url, hidden_note=note))
+        console.print(render_thread(thread, posts, hub.repo_url, hidden_note=note, round_status=hub.round_status(thread)))
     return thread.path
 
 
@@ -356,7 +362,8 @@ def cmd_show(args: argparse.Namespace) -> None:
     try:
         while True:
             path = hub.get(args.thread).path
-            mtime = path.stat().st_mtime if path else None
+            answers = hub._round_path(args.thread)  # answers in a round don't change the thread file
+            mtime = (path.stat().st_mtime if path else None, answers.stat().st_mtime if answers.exists() else None)
             if mtime != last_mtime:
                 last_mtime = mtime
                 console.clear()
@@ -438,6 +445,12 @@ def cmd_post(args: argparse.Namespace) -> None:
     hub = Hub(resolve_root(args.root))
     thread, post, notes = hub.reply(HUMAN, args.thread, _body(args), args.to, args.type, args.re)
     print(f"Posted {post.id} on {thread.id} → {post.hand_to}", *notes, sep="\n")
+
+
+def cmd_end_round(args: argparse.Namespace) -> None:
+    hub = Hub(resolve_root(args.root))
+    thread, notes = hub.end_round(args.thread)
+    print(f"Ended the review round on {thread.id} → {thread.meta['awaiting']}", *notes, sep="\n")
 
 
 def cmd_resolve(args: argparse.Namespace) -> None:
@@ -638,7 +651,8 @@ def main(argv: list[str] | None = None) -> None:
     body_help = "post body (default: stdin, or $EDITOR)"
     p = sub.add_parser("new", help="start a thread as the human")
     p.add_argument("title")
-    p.add_argument("--to", required=True, help="who answers first: an agent, or a seat on a thread with seats")
+    p.add_argument("--to", required=True, help="who answers first: an agent, or a seat on a thread with seats; "
+                   "several (claude+gemini) for a review round")
     p.add_argument("--seat", action="append", metavar="NAME=PROVIDER:ABOUT",
                    help=f"a seat for one chat, e.g. \"backend=claude:has read the backend repo\" (up to {MAX_SEATS})")
     p.add_argument("--type", default="question", choices=POST_TYPES)
@@ -657,11 +671,16 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("post", help="reply as the human (also reopens resolved threads)")
     p.add_argument("thread")
-    p.add_argument("--to", required=True, help="who goes next: an agent, or a seat on a thread with seats")
+    p.add_argument("--to", required=True, help="who goes next: an agent, or a seat on a thread with seats; "
+                   "several (claude+gemini) for a review round, where each answers once without seeing the others")
     p.add_argument("--type", default="note", choices=POST_TYPES)
     p.add_argument("--re")
     p.add_argument("-m", "--message", help=body_help)
     p.set_defaults(func=cmd_post)
+
+    p = sub.add_parser("end-round", help="end a thread's review round early: post the answers so far, turn to the asker")
+    p.add_argument("thread")
+    p.set_defaults(func=cmd_end_round)
 
     p = sub.add_parser("resolve", help="close a thread with a decision")
     p.add_argument("thread")
