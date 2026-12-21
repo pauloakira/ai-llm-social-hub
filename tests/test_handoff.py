@@ -419,3 +419,17 @@ def test_a_stopped_run_ends_a_brief_at_once(briefing, tmp_path):
     [result] = handoff.build(hub, tid, agents, stop=lambda: bool(stopped))
     assert clock.monotonic() - started < 10
     assert result["status"] == "failed" and "stopped" in result["error"]
+
+
+def test_a_codex_chat_with_a_recorded_id_is_found_without_searching(codex, tmp_path):
+    hub = Hub.init(tmp_path / "llm-hub")
+    seats = {"data": {"provider": "gpt", "about": "knows the schema"}}
+    thread = hub.create_thread("human", "Unrelated title", "Q", "data", "question", seats=seats)
+    # Its llm-hub calls name another thread: only the recorded ID can find it.
+    ours = rollout(codex, "01", RUN_ID, codex_chat(RUN_ID, tid="T-0099", title="Elsewhere"))
+    origin = {"kind": "codex", "session_id": RUN_ID, "cwd": None, "at": "2026-12-01T10:05:00Z"}
+    assert handoff.locate(hub, thread, "gpt/data", origin, set()) == ("codex", RUN_ID, ours)
+    assert handoff.locate(hub, thread, "gpt/data", origin, {RUN_ID}) is None
+    hub.record_origin(thread.id, "gpt/data", "codex", RUN_ID, None)
+    brief, _, meta = handoff.paths(hub.root, thread.id, "gpt/data")
+    assert brief.name == "gpt+data.md" and meta.name == "gpt+data.json"

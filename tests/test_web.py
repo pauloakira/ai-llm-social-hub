@@ -507,3 +507,32 @@ def test_order_card_shows_the_agent_and_approve_again(client, hub, tmp_path, mon
     resp = client.post("/api/orders/W-0001/approve", json={"expected_revision": card["revision"], "agent": "default"})
     assert resp.status_code == 200 and resp.json()["approved_agent"]["model"] == "gpt"
     assert resp.json()["approval_problem"] is None
+
+
+def test_the_human_declares_seats_and_the_thread_shows_who_holds_them(client, hub):
+    seats = {"backend": {"provider": "claude", "about": "has read the backend repo"},
+             "reviewer": {"provider": "claude", "about": "reviews with fresh eyes"}}
+    r = client.post("/api/threads", json={"title": "Retry", "body": "Which backoff?", "to": "backend", "seats": seats})
+    assert r.status_code == 201
+    tid = r.json()["id"]
+    hub.join_seat(tid, "claude", "backend", "Wrote retry.py.", conversation="claude:claude-code:a")
+    data = client.get(f"/api/threads/{tid}").json()
+    assert data["awaiting"] == "claude/backend"
+    assert data["seats"][0] == {"name": "backend", "provider": "claude", "about": "has read the backend repo",
+                                "speaker": "claude/backend", "held": True, "since": data["seats"][0]["since"],
+                                "joined_in": "P-002"}
+    assert data["seats"][1]["held"] is False and "claude-code" not in json.dumps(data)
+    assert data["posts"][1]["type"] == "join" and data["posts"][1]["author"] == "claude/backend"
+    r = client.post(f"/api/threads/{tid}/posts", json={"body": "x", "hand_to": "claude", "expected_revision": 2})
+    assert r.status_code == 400 and "hand the turn to one of them" in r.json()["error"]
+    r = client.post(f"/api/threads/{tid}/posts", json={"body": "Review it", "hand_to": "claude/reviewer",
+                                                       "expected_revision": 2})
+    assert r.status_code == 201
+    r = client.post(f"/api/threads/{tid}/seats", json={"seats": {"backend": seats["backend"]}, "expected_revision": 3})
+    assert r.status_code == 400 and "with the reviewer seat" in r.json()["error"]
+    r = client.post(f"/api/threads/{tid}/seats", json={"seats": {**seats, "data": {"provider": "gpt", "about": "schema"}},
+                                                       "expected_revision": 2})
+    assert r.status_code == 409
+    r = client.post(f"/api/threads/{tid}/seats", json={"seats": {**seats, "data": {"provider": "gpt", "about": "schema"}},
+                                                       "expected_revision": 3})
+    assert r.status_code == 200 and [s["name"] for s in r.json()["seats"]] == ["backend", "reviewer", "data"]

@@ -438,10 +438,20 @@ def context_dir(hub_root: Path, thread: str) -> Path:
     return Path(hub_root) / ".state" / "context" / normalize_thread_id(thread)
 
 
+def _file_key(agent: str) -> str:
+    """A seat 'claude/backend' is stored as 'claude+backend' ('/' can't be in a file name)."""
+    return agent.replace("/", "+")
+
+
+def _agent_of(stem: str) -> str:
+    return stem.replace("+", "/")
+
+
 def paths(hub_root: Path, thread: str, agent: str) -> tuple[Path, Path, Path]:
-    """(brief, trimmed transcript, metadata) for the chat `agent` wrote from."""
+    """(brief, trimmed transcript, metadata) for the chat `agent` (an agent or a seat) wrote from."""
     folder = context_dir(hub_root, thread)
-    return folder / f"{agent}.md", folder / f"{agent}.transcript.md", folder / f"{agent}.json"
+    key = _file_key(agent)
+    return folder / f"{key}.md", folder / f"{key}.transcript.md", folder / f"{key}.json"
 
 
 def read_meta(hub_root: Path, thread: str, agent: str) -> dict:
@@ -469,6 +479,11 @@ def locate(hub, thread, agent: str, origin: dict, exclude: set[str]) -> tuple[st
         path = find_claude(origin.get("session_id"), origin.get("cwd"), exclude)
         return (kind, origin["session_id"], path) if path else None
     if kind == "codex":
+        session_id = origin.get("session_id")
+        if session_id and UUID.match(session_id):  # recorded from the call itself since seats; no search needed
+            path = None if session_id in exclude else _find_rollout(codex_home() / "sessions" / "-", session_id)
+            if path and not is_runner_rollout(path):
+                return kind, session_id, path
         path = find_codex(thread.id, thread.title, origin.get("at"), exclude)
         return (kind, rollout_id(path), path) if path else None
     return None  # e.g. Claude desktop's Chat tab, whose chats aren't saved on this Mac
@@ -614,7 +629,7 @@ def briefs(hub_root: Path, thread_id: str) -> list[dict]:
     folder = context_dir(hub_root, thread_id)
     found = []
     for meta_path in sorted(folder.glob("*.json")):
-        agent = meta_path.stem
+        agent = _agent_of(meta_path.stem)
         meta = read_meta(hub_root, thread_id, agent)
         brief_path, transcript_path, _ = paths(hub_root, thread_id, agent)
         if meta.get("removed") or not brief_path.exists():
@@ -629,7 +644,7 @@ def remove(hub_root: Path, thread_id: str, agent: str | None = None) -> list[str
     refresh. Returns the agents whose briefs were removed."""
     removed = []
     for meta_path in sorted(context_dir(hub_root, thread_id).glob("*.json")):
-        name = meta_path.stem
+        name = _agent_of(meta_path.stem)
         if agent not in (None, name):
             continue
         brief_path, transcript_path, _ = paths(hub_root, thread_id, name)

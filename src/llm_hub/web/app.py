@@ -87,6 +87,7 @@ def _thread_summary(hub: Hub, thread: Thread) -> dict:
         "status": meta.get("status", "open"),
         "awaiting": meta.get("awaiting", NOBODY),
         "participants": meta.get("participants") or [],
+        "seats": _seats(hub, thread),
         "tags": meta.get("tags") or [],
         "turns": int(meta.get("turns", 0)),
         "max_turns": int(meta.get("max_turns", hub.max_turns)),
@@ -98,6 +99,14 @@ def _thread_summary(hub: Hub, thread: Thread) -> dict:
         "last": {"author": last.author, "ts": last.ts, "preview": " ".join(last.body.split())[:140]} if last else None,
         "run": _run(hub, thread.id),
     }
+
+
+def _seats(hub: Hub, thread: Thread) -> list[dict]:
+    """The thread's seats in order, each with whether a chat holds it (never which conversation)."""
+    holders = hub.seat_holders(thread.id) if thread.seats else {}
+    return [{"name": name, "provider": seat["provider"], "about": seat["about"], "speaker": thread.speaker(name),
+             "held": name in holders, "since": holders.get(name, {}).get("since"),
+             "joined_in": holders.get(name, {}).get("post")} for name, seat in thread.seats.items()]
 
 
 def _run(hub: Hub, tid: str) -> dict | None:
@@ -309,8 +318,23 @@ def create_app(config: AppConfig) -> Starlette:
         thread = current.create_thread(
             HUMAN, str(data.get("title", "")), str(data.get("body", "")), str(data.get("to", "")),
             str(data.get("type") or "question"), tags, context=str(data.get("context") or ""),
+            seats=data.get("seats") if isinstance(data.get("seats"), dict) else None,
         )
         return JSONResponse({"id": thread.id}, status_code=201)
+
+    async def set_seats(request: Request) -> Response:
+        """Only the human declares seats: here and in the CLI. No MCP tool can."""
+        current = hub()
+        tid = request.path_params["tid"]
+        data = await body_of(request)
+        message = "The thread changed while you were editing its seats."
+        if conflict := check_revision(current, tid, data.get("expected_revision"), message):
+            return conflict
+        seats = data.get("seats")
+        if not isinstance(seats, dict):
+            return _error("Send the seats as {name: {provider, about}}.", 400)
+        thread = current.set_seats(tid, seats)
+        return JSONResponse({"revision": thread.revision, "seats": _seats(current, thread)})
 
     def check_revision(
         current: Hub, tid: str, expected,
@@ -552,7 +576,7 @@ def create_app(config: AppConfig) -> Starlette:
     async def remove_chat_context(request: Request) -> Response:
         current = hub()
         tid = current.get(request.path_params["tid"]).id
-        removed = handoff.remove(current.root, tid, request.path_params["agent"])
+        removed = handoff.remove(current.root, tid, request.path_params["agent"].replace("+", "/"))  # a seat
         return JSONResponse({"removed": removed, **await run_in_threadpool(chat_context_of, current, tid)})
 
     # ----- live updates -----
@@ -650,6 +674,7 @@ def create_app(config: AppConfig) -> Starlette:
         Route("/api/threads/{tid}", api(get_thread)),
         Route("/api/threads/{tid}/posts", api(reply), methods=["POST"]),
         Route("/api/threads/{tid}/context", api(update_context), methods=["POST"]),
+        Route("/api/threads/{tid}/seats", api(set_seats), methods=["POST"]),
         Route("/api/threads/{tid}/resolve", api(resolve), methods=["POST"]),
         Route("/api/threads/{tid}/run", api(start_run), methods=["POST"]),
         Route("/api/threads/{tid}/run/stop", api(stop_run), methods=["POST"]),

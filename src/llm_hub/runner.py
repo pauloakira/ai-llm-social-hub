@@ -37,7 +37,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import handoff
-from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now
+from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now, provider_of, seat_of
 
 DEFAULT_TURNS = 20
 TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
@@ -597,6 +597,8 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
     if thread.meta["status"] != "open":
         raise HubError(f"{tid} is closed. Reply to reopen it first.")
     awaiting = thread.meta["awaiting"]
+    if seat_of(awaiting):
+        raise HubError(seat_turn(tid, awaiting))
     if awaiting not in agents:
         who = "your" if awaiting == HUMAN else "nobody's" if awaiting == NOBODY else f"{awaiting}'s"
         raise HubError(f"It's {who} turn on {tid}. Post and hand the turn to Claude or GPT first.")
@@ -604,6 +606,12 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         if problem := agents[name].login_problem():
             raise HubError(problem)
     return hub, tid
+
+
+def seat_turn(tid: str, awaiting: str) -> str:
+    """Why a run doesn't take a seat's turn: seats are for chats, each knowing something of its own."""
+    return (f"The turn on {tid} is with the {seat_of(awaiting)} seat ({display(provider_of(awaiting))}). Runs drive "
+            "only plain Claude and GPT, not seats: ask the chat in that seat to check the hub.")
 
 
 def run(
@@ -689,6 +697,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     return finish("done", f"{display(last)} handed it to you.")
                 if awaiting == NOBODY:
                     return finish("done", "Nothing is pending.")
+                if seat_of(awaiting):
+                    return finish("done", seat_turn(tid, awaiting))
                 agent = agents.get(awaiting)
                 if not agent or not agent.exe:
                     return finish("failed", f"There's no way to run {awaiting} here.")

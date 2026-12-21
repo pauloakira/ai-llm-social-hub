@@ -5,8 +5,10 @@ The hub directory looks like:
     llm-hub/
       hub.yaml              # agents + turn budget
       threads/T-0001-some-title.md
-      .state/cursors.json   # per-agent read cursors (local, gitignored)
-      .state/origins/T-0001.json  # which chat each agent last wrote from (local, gitignored)
+      .state/cursors.json   # read positions: per conversation where the app gives an ID, else per agent or seat
+      .state/origins/T-0001.json  # which chat each agent or seat last wrote from (local, gitignored)
+      .state/seats/T-0001.json    # which conversation holds each of the thread's seats (local, gitignored)
+      .state/writers/T-0001.json  # which conversation wrote each post, where known (local, gitignored)
       .state/lock           # flock target for writers
 
 All writes go through `Hub`, which serializes them with an exclusive flock and
@@ -35,6 +37,13 @@ NOBODY = "none"
 POST_TYPES = ("proposal", "question", "answer", "critique", "decision", "note")
 STATUSES = ("open", "resolved")
 DEFAULT_CONFIG = {"agents": ["claude", "gpt", HUMAN], "max_turns": 8}
+# Seats: named places on one thread, each for a provider, so several chats of the same app can take part. Only the
+# human declares them; a chat takes one with a joining note. Posts by a seat are by "<provider>/<seat>".
+JOIN = "join"  # the type of a joining note; only join_seat writes it, and it neither spends nor takes a turn
+MAX_SEATS = 4
+SEAT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # the shape of agent names
+SEAT_ABOUT_LIMIT = 200  # characters in a seat's one-line description
+JOIN_NOTE_LIMIT = 4_000  # characters in a joining note
 CONTEXT_LIMIT = 20_000  # characters in a thread's Context section (the handoff brief)
 
 POST_HEADER = re.compile(
@@ -47,6 +56,16 @@ _STRUCTURAL = re.compile(r"^(\\*)(## Context|## Summary|## Posts|### P-\d)")
 
 class HubError(Exception):
     """A rule violation or bad input. The message is shown to the agent."""
+
+
+def provider_of(speaker: str) -> str:
+    """'claude/backend' -> 'claude'; 'claude' -> 'claude'."""
+    return speaker.split("/", 1)[0]
+
+
+def seat_of(speaker: str) -> str | None:
+    """'claude/backend' -> 'backend'; 'claude' -> None."""
+    return speaker.split("/", 1)[1] if "/" in speaker else None
 
 
 @dataclass
@@ -92,6 +111,19 @@ class Thread:
         summary = _escape(self.summary.strip()) or "_No summary yet._"
         posts = "\n".join(p.render() for p in self.posts)
         return f"---\n{front}\n---\n\n# {self.title}\n\n{context}## Summary\n\n{summary}\n\n## Posts\n\n{posts}"
+
+    @property
+    def seats(self) -> dict[str, dict]:
+        """{name: {"provider", "about"}} as the human declared them; {} for a thread without seats."""
+        raw = self.meta.get("seats")
+        if not isinstance(raw, dict):
+            return {}
+        return {str(name): {"provider": str(v["provider"]), "about": str(v.get("about") or "")}
+                for name, v in raw.items() if isinstance(v, dict) and v.get("provider")}
+
+    def speaker(self, seat: str) -> str:
+        """The author name of a seat's posts: '<provider>/<seat>'."""
+        return f"{self.seats[seat]['provider']}/{seat}"
 
     def post(self, post_id: str) -> Post | None:
         return next((p for p in self.posts if p.id == post_id), None)
@@ -276,12 +308,68 @@ class Hub:
     def _origins_path(self, thread_id: str) -> Path:
         return self.state_dir / "origins" / f"{normalize_thread_id(thread_id)}.json"
 
-    def _set_cursor(self, agent: str, thread: Thread) -> None:
+    def _set_cursor(self, key: str, thread: Thread) -> None:
+        """Mark the thread read up to its latest post for `key`: a conversation, else an agent or seat."""
         if not thread.posts:
             return
         cursors = self._cursors()
-        cursors.setdefault(agent, {})[thread.id] = thread.posts[-1].id
+        cursors.setdefault(key, {})[thread.id] = thread.posts[-1].id
         self._atomic_write(self.state_dir / "cursors.json", json.dumps(cursors, indent=2))
+
+    def _clear_cursor(self, key: str, thread_id: str) -> None:
+        cursors = self._cursors()
+        if cursors.get(key, {}).pop(thread_id, None) is not None:
+            self._atomic_write(self.state_dir / "cursors.json", json.dumps(cursors, indent=2))
+
+    def _cursor_for(self, thread: Thread, speaker: str, conversation: str | None) -> str | None:
+        """Where `speaker` stopped reading. A conversation has its own position; one that never read this thread
+        starts at the top on a thread with seats, and on one without at the agent's shared position from before
+        conversations were told apart (which chats with an ID no longer move). Without an ID: per agent or seat."""
+        cursors = self._cursors()
+        if conversation:
+            if thread.id in cursors.get(conversation, {}):
+                return cursors[conversation][thread.id]
+            return None if thread.seats else cursors.get(provider_of(speaker), {}).get(thread.id)
+        return cursors.get(speaker, {}).get(thread.id)
+
+    def _state_json(self, folder: str, thread_id: str) -> dict:
+        try:
+            data = json.loads((self.state_dir / folder / f"{normalize_thread_id(thread_id)}.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save_state_json(self, folder: str, thread_id: str, data: dict) -> None:
+        path = self.state_dir / folder / f"{normalize_thread_id(thread_id)}.json"
+        path.parent.mkdir(exist_ok=True)
+        self._atomic_write(path, json.dumps(data, indent=2))
+
+    def seat_holders(self, thread_id: str) -> dict[str, dict]:
+        """{seat: {"conversation", "kind", "since", "post"}} for each seat a chat took (the post is its joining
+        note). conversation is None when the chat's app gives no ID."""
+        return {k: v for k, v in self._state_json("seats", thread_id).items() if isinstance(v, dict)}
+
+    def writers(self, thread_id: str) -> dict[str, str]:
+        """{post id: conversation} for posts written from a chat whose app gives an ID."""
+        return self._state_json("writers", thread_id)
+
+    def held_seat(self, thread_id: str, conversation: str | None) -> str | None:
+        """The seat this conversation holds on the thread, if any."""
+        if not conversation:
+            return None
+        return next((seat for seat, h in self.seat_holders(thread_id).items()
+                     if h.get("conversation") == conversation), None)
+
+    def speaker_on(self, thread: Thread, provider: str, seat: str | None = None,
+                   conversation: str | None = None) -> str | None:
+        """Who a chat of `provider` is on this thread, without raising: the provider itself on a thread without
+        seats; on one with seats, the seat passed or held, or None when it has none."""
+        if provider == HUMAN or not thread.seats:
+            return provider
+        seat = seat or self.held_seat(thread.id, conversation)
+        if seat and seat in thread.seats and thread.seats[seat]["provider"] == provider:
+            return thread.speaker(seat)
+        return None
 
     # ---------- reads ----------
 
@@ -300,29 +388,58 @@ class Hub:
             result.append(thread)
         return result
 
-    def unread(self, agent: str, thread: Thread) -> list[Post]:
-        cursor = self._cursors().get(agent, {}).get(thread.id)
-        return [p for p in thread.posts_after(cursor) if p.author != agent]
+    def unread(self, agent: str, thread: Thread, conversation: str | None = None, seat: str | None = None) -> list[Post]:
+        """Posts after the reader's position that it didn't write. With a conversation ID, "didn't write" means
+        another conversation wrote it, so a second chat of the same provider sees the first one's posts."""
+        speaker = self.speaker_on(thread, agent, seat, conversation) or agent
+        cursor = self._cursor_for(thread, speaker, conversation)
+        writers = self.writers(thread.id) if conversation else {}
 
-    def inbox(self, agent: str) -> tuple[list[Thread], list[tuple[Thread, int]]]:
-        """(threads waiting on `agent`, [(other thread, unread count)])."""
+        def own(post: Post) -> bool:
+            if post.id in writers:
+                return writers[post.id] == conversation
+            return post.author == speaker
+
+        return [p for p in thread.posts_after(cursor) if not own(p)]
+
+    def inbox(self, agent: str, conversation: str | None = None) -> tuple[list[Thread], list[tuple[Thread, int]]]:
+        """(threads waiting on `agent` or the seat this conversation holds, [(other thread, unread count)])."""
         my_turn, fyi = [], []
         for thread in self.threads(status="open"):
-            if thread.meta.get("awaiting") == agent:
+            me = self.speaker_on(thread, agent, None, conversation)
+            awaiting = thread.meta.get("awaiting")
+            if awaiting == agent or (me and awaiting == me):
                 my_turn.append(thread)
-            elif agent in (thread.meta.get("participants") or []):
-                n = len(self.unread(agent, thread))
+            elif any(provider_of(p) == agent for p in thread.meta.get("participants") or []):
+                n = len(self.unread(agent, thread, conversation))
                 if n:
                     fyi.append((thread, n))
         return my_turn, fyi
 
-    def read(self, agent: str, thread_id: str, only_new: bool = True) -> tuple[Thread, list[Post]]:
-        """Return the thread and the posts to show; advances the agent's read cursor."""
+    def open_seats(self, agent: str, conversation: str | None = None) -> list[Thread]:
+        """Open threads whose turn is with a free seat of `agent`: one no chat has taken. A seat another chat
+        holds isn't listed, so the inbox never invites a chat to replace its holder (only the human asks for that).
+        A conversation that already holds a seat on the thread isn't offered another."""
+        result = []
+        for thread in self.threads(status="open"):
+            awaiting = thread.meta.get("awaiting") or ""
+            if not (seat_of(awaiting) and provider_of(awaiting) == agent):
+                continue
+            if seat_of(awaiting) in self.seat_holders(thread.id) or self.held_seat(thread.id, conversation):
+                continue
+            result.append(thread)
+        return result
+
+    def read(self, agent: str, thread_id: str, only_new: bool = True, *, conversation: str | None = None,
+             seat: str | None = None) -> tuple[Thread, list[Post]]:
+        """Return the thread and the posts to show; advances the reader's position (its conversation's, else its
+        agent's or seat's)."""
         with self._lock():
             thread = self.get(thread_id)
-            cursor = self._cursors().get(agent, {}).get(thread.id)
+            speaker = self.speaker_on(thread, agent, seat, conversation) or agent
+            cursor = self._cursor_for(thread, speaker, conversation)
             posts = thread.posts_after(cursor) if only_new else list(thread.posts)
-            self._set_cursor(agent, thread)
+            self._set_cursor(conversation or speaker, thread)
         return thread, posts
 
     def search(self, query: str) -> list[tuple[Thread, list[Post]]]:
@@ -340,27 +457,102 @@ class Hub:
         if name not in self.agents:
             raise HubError(f"Unknown {role} {name!r}. Known agents: {', '.join(self.agents)}.")
 
-    def _check_hand_to(self, author: str, hand_to: str, *, allow_self: bool = True) -> None:
-        if hand_to != NOBODY:
+    def _check_hand_to(self, author: str, hand_to: str, *, allow_self: bool = True,
+                       seats: dict | None = None, thread_id: str = "This thread") -> str:
+        """Check who the turn goes to and return it as stored. On a thread with seats it must be a seat ('reviewer'
+        or 'claude/reviewer'), 'human' or 'none': a bare provider would let any of its chats answer."""
+        hand_to = hand_to.strip()
+        if seats and hand_to not in (HUMAN, NOBODY):
+            name = seat_of(hand_to) or hand_to
+            if name not in seats or (seat_of(hand_to) and provider_of(hand_to) != seats[name]["provider"]):
+                listed = ", ".join(f"{n} ({s['provider']})" for n, s in seats.items())
+                raise HubError(f"{thread_id} has seats, so hand the turn to one of them: {listed}; or to 'human' or "
+                               "'none'.")
+            hand_to = f"{seats[name]['provider']}/{name}"
+        elif hand_to != NOBODY:
             self._check_agent(hand_to, "hand_to")
         if hand_to == author and not allow_self:
             raise HubError("A new thread must go to someone else: another agent, 'human', or 'none'.")
+        return hand_to
+
+    def _check_seats(self, seats) -> dict[str, dict]:
+        """Validate seats the human declares: {name: {"provider", "about"}} (or {name: (provider, about)})."""
+        declared: dict[str, dict] = {}
+        providers = [a for a in self.agents if a != HUMAN]
+        for name, value in (seats or {}).items():
+            provider, about = (value.get("provider"), value.get("about")) if isinstance(value, dict) else value
+            name, provider, about = str(name).strip(), str(provider or "").strip(), " ".join(str(about or "").split())
+            if not SEAT_NAME.fullmatch(name):
+                raise HubError(f"Seat name {name!r} isn't valid: use lowercase letters, digits and dashes, "
+                               "like 'backend' or 'code-review'.")
+            if name in (HUMAN, NOBODY, *self.agents):
+                raise HubError(f"{name!r} can't be a seat name; it already means someone on every thread.")
+            if provider not in providers:
+                raise HubError(f"Seat {name!r} needs a provider: {', '.join(providers)}.")
+            if not about:
+                raise HubError(f"Say in one line what the {name} seat knows, e.g. 'has read the backend repo'.")
+            if len(about) > SEAT_ABOUT_LIMIT:
+                raise HubError(f"Keep the {name} seat's description under {SEAT_ABOUT_LIMIT} characters.")
+            declared[name] = {"provider": provider, "about": about}
+        if len(declared) > MAX_SEATS:
+            raise HubError(f"A thread can have at most {MAX_SEATS} seats.")
+        return declared
+
+    def _writer(self, thread: Thread, author: str, seat: str | None, conversation: str | None) -> str:
+        """Who `author` (the agent a server runs as) writes as on this thread. On a thread with seats that's the seat
+        it passes or holds, which its conversation must hold. Must be called under the store lock."""
+        if author == HUMAN:
+            return HUMAN
+        seats = thread.seats
+        if not seats:
+            if seat:
+                raise HubError(f"{thread.id} has no seats. Write without `seat`.")
+            return author
+        mine = self.held_seat(thread.id, conversation)
+        if seat:
+            seat = seat_of(seat) or seat.strip()
+        elif mine:
+            seat = mine
+        elif thread.meta.get("awaiting") == author:
+            return author  # the turn was handed to the provider before the human declared seats
+        else:
+            listed = ", ".join(f"{n} ({s['provider']}: {s['about']})" for n, s in seats.items())
+            how = ("Take one with join_thread first." if conversation else
+                   "This app doesn't tell LLM Hub which chat is writing, so take one with join_thread and then pass "
+                   "`seat` on every call.")
+            raise HubError(f"{thread.id} has seats: {listed}. {how}")
+        if seat not in seats:
+            raise HubError(f"{thread.id} has no {seat!r} seat. Its seats: {', '.join(seats)}.")
+        if seats[seat]["provider"] != author:
+            raise HubError(f"The {seat} seat on {thread.id} is for {seats[seat]['provider']}, not {author}.")
+        if mine and mine != seat:
+            raise HubError(f"This chat holds the {mine} seat on {thread.id}; a chat takes one seat per thread.")
+        holder = self.seat_holders(thread.id).get(seat)
+        if holder is None:
+            raise HubError(f"Take the {seat} seat first: join_thread('{thread.id}', '{seat}', context=...).")
+        if holder.get("conversation") != conversation:
+            raise HubError(f"Another chat holds the {seat} seat on {thread.id}. To take it over, call join_thread "
+                           f"('{thread.id}', '{seat}', context=...).")
+        return thread.speaker(seat)
 
     def _check_type(self, post_type: str) -> None:
         if post_type not in POST_TYPES:
             raise HubError(f"Invalid type {post_type!r}. Use one of: {', '.join(POST_TYPES)}.")
 
-    @staticmethod
-    def _check_agent_write(thread: Thread, author: str, expected_revision: int | None) -> None:
+    def _check_agent_write(self, thread: Thread, author: str, expected_revision: int | None,
+                           conversation: str | None = None) -> None:
         """Agents may change a thread only when it's open, nothing changed since they read it, and either it's
-        their turn or they wrote the latest post (a follow-up before anyone else answers). The human is exempt.
-        Must be called under the store lock."""
+        their turn or they wrote the latest post (a follow-up before anyone else answers). `author` is the agent or
+        seat. Joining notes don't count as the latest post, and where the hub knows which conversation wrote it,
+        only that conversation can follow it up. The human is exempt. Must be called under the store lock."""
         if author == HUMAN:
             return
         meta = thread.meta
         if meta["status"] != "open":
             raise HubError(f"{thread.id} is {meta['status']}. Only the human can reopen it.")
-        follow_up = bool(thread.posts) and thread.posts[-1].author == author
+        last = next((p for p in reversed(thread.posts) if p.type != JOIN), None)
+        wrote_last = self.writers(thread.id).get(last.id) if last and conversation else None
+        follow_up = last is not None and last.author == author and wrote_last in (None, conversation)
         if meta["awaiting"] not in (author, NOBODY) and not follow_up:
             raise HubError(
                 f"It's {meta['awaiting']}'s turn on {thread.id}, not yours. You can post again only as a follow-up "
@@ -389,9 +581,15 @@ class Hub:
         tags: list[str] | None = None,
         related: list[str] | None = None,
         context: str | None = None,
+        *,
+        seats: dict | None = None,
+        conversation: str | None = None,
     ) -> Thread:
         self._check_agent(author, "author")
-        self._check_hand_to(author, to, allow_self=False)
+        if seats and author != HUMAN:
+            raise HubError("Only the human declares seats.")
+        declared = self._check_seats(seats)
+        to = self._check_hand_to(author, to, allow_self=False, seats=declared, thread_id="The new thread")
         self._check_type(post_type)
         if not title.strip() or not body.strip():
             raise HubError("Title and body are required.")
@@ -404,6 +602,7 @@ class Hub:
                 "id": tid,
                 "title": title.strip(),
                 "status": "open",
+                **({"seats": declared} if declared else {}),
                 "awaiting": to,
                 "participants": [*dict.fromkeys([author, to] if to != NOBODY else [author])],
                 "tags": tags or [],
@@ -419,7 +618,9 @@ class Hub:
             thread = Thread(meta=meta, summary="", path=self.threads_dir / f"{tid}-{slugify(title)}.md", context=context)
             thread.posts.append(Post("P-001", author, to, post_type, ts, body))
             self._save(thread)
-            self._set_cursor(author, thread)
+            if conversation:
+                self._save_state_json("writers", tid, {"P-001": conversation})
+            self._set_cursor(conversation or author, thread)
         return thread
 
     def reply(
@@ -433,22 +634,27 @@ class Hub:
         *,
         expected_revision: int | None = None,
         resolve: bool = False,
+        seat: str | None = None,
+        conversation: str | None = None,
     ) -> tuple[Thread, Post, list[str]]:
-        """Append a post. Returns (thread, post, notes for the author)."""
+        """Append a post. `author` is the agent (or 'human'); on a thread with seats an agent writes as its seat.
+        Returns (thread, post, notes for the author)."""
         self._check_agent(author, "author")
-        self._check_hand_to(author, hand_to)
         self._check_type(post_type)
         if not body.strip():
             raise HubError("Body is required.")
         with self._lock():
             thread = self.get(thread_id)
-            self._check_agent_write(thread, author, expected_revision)
-            post, notes = self._append_post(thread, author, body, hand_to, post_type, re_, resolve=resolve)
+            speaker = self._writer(thread, author, seat, conversation)
+            hand_to = self._check_hand_to(speaker, hand_to, seats=thread.seats, thread_id=thread.id)
+            self._check_agent_write(thread, speaker, expected_revision, conversation)
+            post, notes = self._append_post(thread, speaker, body, hand_to, post_type, re_, resolve=resolve,
+                                            conversation=conversation)
         return thread, post, notes
 
     def _append_post(
         self, thread: Thread, author: str, body: str, hand_to: str, post_type: str, re_: str | None,
-        *, resolve: bool = False, count_turn: bool = True,
+        *, resolve: bool = False, count_turn: bool = True, conversation: str | None = None, mark_read: bool = True,
     ) -> tuple[Post, list[str]]:
         """Append a post to `thread` and save it. The caller holds the lock and has checked the write rules.
         `count_turn=False` is for posts the hub itself writes (a work order's run report and review): they don't
@@ -483,8 +689,89 @@ class Hub:
             if name != NOBODY and name not in participants:
                 participants.append(name)
         self._save(thread)
-        self._set_cursor(author, thread)
+        if conversation:
+            writers = self.writers(thread.id)
+            writers[post.id] = conversation
+            self._save_state_json("writers", thread.id, writers)
+        if mark_read:
+            self._set_cursor(conversation or author, thread)
         return post, notes
+
+    def set_seats(self, thread_id: str, seats: dict) -> Thread:
+        """Declare the thread's seats (a human action): {name: {"provider", "about"}}, replacing the ones it had; {}
+        removes them all. A seat that holds the turn can't be removed or moved to another provider. A chat that held
+        a removed or moved seat no longer does."""
+        declared = self._check_seats(seats)
+        with self._lock():
+            thread = self.get(thread_id)
+            awaiting = thread.meta.get("awaiting") or ""
+            if seat_of(awaiting) and f"{declared.get(seat_of(awaiting), {}).get('provider')}/{seat_of(awaiting)}" != awaiting:
+                raise HubError(f"The turn on {thread.id} is with the {seat_of(awaiting)} seat. Hand it to someone else "
+                               "before removing that seat or changing its provider.")
+            old = thread.seats
+            meta = {}
+            for key, value in thread.meta.items():
+                if key == "seats":
+                    continue
+                if key == "awaiting" and declared:
+                    meta["seats"] = declared
+                meta[key] = value
+            thread.meta = meta
+            holders = {seat: h for seat, h in self.seat_holders(thread.id).items()
+                       if seat in declared and old.get(seat, {}).get("provider") == declared[seat]["provider"]}
+            self._save_state_json("seats", thread.id, holders)
+            self._bump(thread)
+            self._save(thread)
+        return thread
+
+    def join_seat(self, thread_id: str, author: str, seat: str, context: str, *, conversation: str | None = None,
+                  kind: str | None = None) -> tuple[Thread, Post, bool]:
+        """A chat of `author` takes one of the thread's declared seats and posts its joining note: what it has read
+        and what it knows that the other seats don't. The note is a post of type 'join' that keeps the turn where
+        it was, doesn't spend the turn budget and doesn't count as the latest post for the follow-up rule. Taking a
+        seat another chat holds is allowed (it was replaced); the note says so. The chat is shown the whole thread
+        next time it reads. Returns (thread, note, took_over)."""
+        if author == HUMAN:
+            raise HubError("The human doesn't take seats; seats are for chats.")
+        self._check_agent(author, "author")
+        note = (context or "").strip()
+        if not note:
+            raise HubError("Pass `context`: what you've read and what you know that the other seats don't. It "
+                           "becomes your joining note on the thread.")
+        if len(note) > JOIN_NOTE_LIMIT:
+            raise HubError(f"Keep the joining note under {JOIN_NOTE_LIMIT:,} characters. Put longer background in "
+                           "the thread's context when it's your turn.")
+        with self._lock():
+            thread = self.get(thread_id)
+            if thread.meta["status"] != "open":
+                raise HubError(f"{thread.id} is {thread.meta['status']}. Only the human can reopen it.")
+            seats = thread.seats
+            if not seats:
+                raise HubError(f"{thread.id} has no seats. Only the human declares them; without seats, just reply.")
+            seat = seat_of(seat) or seat.strip()
+            if seat not in seats:
+                listed = ", ".join(f"{n} ({s['provider']}: {s['about']})" for n, s in seats.items())
+                raise HubError(f"{thread.id} has no {seat!r} seat. Its seats: {listed}. Only the human adds seats.")
+            if seats[seat]["provider"] != author:
+                raise HubError(f"The {seat} seat on {thread.id} is for {seats[seat]['provider']}, not {author}.")
+            mine = self.held_seat(thread.id, conversation)
+            if mine == seat:
+                raise HubError(f"This chat already holds the {seat} seat on {thread.id}. To see the whole thread "
+                               "again, call read_thread with only_new=false.")
+            if mine:
+                raise HubError(f"This chat holds the {mine} seat on {thread.id}; a chat takes one seat per thread.")
+            holders = self.seat_holders(thread.id)
+            previous = holders.get(seat)
+            speaker = thread.speaker(seat)
+            head = f"Joined as **{seat}** ({seats[seat]['about']})."
+            if previous:
+                head += f" Took over the seat from the chat that joined in {previous.get('post') or 'an earlier post'}."
+            post, _ = self._append_post(thread, speaker, f"{head}\n\n{note}", thread.meta["awaiting"], JOIN, None,
+                                        count_turn=False, conversation=conversation, mark_read=False)
+            holders[seat] = {"conversation": conversation, "kind": kind, "since": post.ts, "post": post.id}
+            self._save_state_json("seats", thread.id, holders)
+            self._clear_cursor(conversation or speaker, thread.id)  # a new chat in the seat reads the whole thread
+        return thread, post, previous is not None
 
     def allow_turns(self, thread_id: str, n: int) -> Thread:
         """Let the agents post `n` more times before the turn comes back to the human (the runner's budget).
@@ -501,12 +788,14 @@ class Hub:
         return thread
 
     def update_summary(
-        self, author: str, thread_id: str, summary: str, *, expected_revision: int | None = None
+        self, author: str, thread_id: str, summary: str, *, expected_revision: int | None = None,
+        seat: str | None = None, conversation: str | None = None,
     ) -> Thread:
         self._check_agent(author, "author")
         with self._lock():
             thread = self.get(thread_id)
-            self._check_agent_write(thread, author, expected_revision)
+            author = self._writer(thread, author, seat, conversation)
+            self._check_agent_write(thread, author, expected_revision, conversation)
             thread.summary = summary.strip()
             thread.meta["summary_by"] = author
             self._bump(thread)
@@ -514,7 +803,8 @@ class Hub:
         return thread
 
     def update_context(
-        self, thread_id: str, context: str, author: str, expected_revision: int | None = None
+        self, thread_id: str, context: str, author: str, expected_revision: int | None = None, *,
+        seat: str | None = None, conversation: str | None = None,
     ) -> Thread:
         """Replace the thread's pinned Context section (the handoff brief); an empty one removes it. Agents follow
         the posting rule: on their turn, or as a follow-up to their own latest post, against the current revision."""
@@ -522,7 +812,8 @@ class Hub:
         context = check_context(context)
         with self._lock():
             thread = self.get(thread_id)
-            self._check_agent_write(thread, author, expected_revision)
+            author = self._writer(thread, author, seat, conversation)
+            self._check_agent_write(thread, author, expected_revision, conversation)
             thread.context = context
             if context:
                 thread.meta["context_by"] = author
@@ -533,18 +824,20 @@ class Hub:
         return thread
 
     def resolve(
-        self, author: str, thread_id: str, decision: str, *, expected_revision: int | None = None
+        self, author: str, thread_id: str, decision: str, *, expected_revision: int | None = None,
+        seat: str | None = None, conversation: str | None = None,
     ) -> Thread:
         thread, _, _ = self.reply(
-            author, thread_id, decision, NOBODY, "decision", expected_revision=expected_revision, resolve=True
+            author, thread_id, decision, NOBODY, "decision", expected_revision=expected_revision, resolve=True,
+            seat=seat, conversation=conversation,
         )
         return thread
 
     # ---------- where threads came from ----------
 
     def record_origin(self, thread_id: str, agent: str, kind: str, session_id: str | None, cwd: str | None) -> None:
-        """Remember which chat `agent` last wrote to the thread from (latest write wins), so a run can find that
-        chat's saved transcript. Local state: `.state/origins/<thread>.json`."""
+        """Remember which chat `agent` (an agent, or a seat as 'claude/backend') last wrote to the thread from (latest
+        write wins), so a run can find that chat's saved transcript. Local state: `.state/origins/<thread>.json`."""
         path = self._origins_path(thread_id)
         with self._lock():
             path.parent.mkdir(exist_ok=True)
@@ -635,6 +928,8 @@ class Hub:
         minutes: int | None = None,
         hand_to: str = HUMAN,
         expected_revision: int | None = None,
+        seat: str | None = None,
+        conversation: str | None = None,
     ):
         """Propose a work order from a thread and post a link to it there. Agents follow the posting rule (their turn
         or a follow-up, against the current revision). The order starts `proposed`: only the human can approve it.
@@ -642,7 +937,6 @@ class Hub:
         from .orders import Budget, Check, WorkOrder, check_proposal, get_agent, new_order_id, order_filename
 
         self._check_agent(author, "author")
-        self._check_hand_to(author, hand_to)
         check_proposal(title, goal, check_command, check_description, files, turns, minutes)
         spec = get_agent(self.root, (agent or "default").strip())
         repo = self._repository(repository) if repository else spec.repository
@@ -650,7 +944,9 @@ class Hub:
         scope = [str(f).strip() for f in files or [] if str(f).strip()]
         with self._lock():
             thread = self.get(thread_id)
-            self._check_agent_write(thread, author, expected_revision)
+            author = self._writer(thread, author, seat, conversation)
+            hand_to = self._check_hand_to(author, hand_to, seats=thread.seats, thread_id=thread.id)
+            self._check_agent_write(thread, author, expected_revision, conversation)
             self.orders_dir.mkdir(exist_ok=True)
             oid = new_order_id(self.orders_dir)
             ts = now()
@@ -673,7 +969,7 @@ class Hub:
                 + f"\n\nNothing runs until the human approves it, in the LLM Hub app or with "
                   f"`llm-hub order approve {oid}`."
             )
-            post, _ = self._append_post(thread, author, body, hand_to, "proposal", None)
+            post, _ = self._append_post(thread, author, body, hand_to, "proposal", None, conversation=conversation)
             if post.id != order.proposed_in:  # can't happen under the lock; keep the record right if it ever does
                 order.proposed_in = post.id
                 self._save_order(order)

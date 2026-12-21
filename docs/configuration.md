@@ -14,8 +14,10 @@ These files live in `<project>/llm-hub/`.
 | `threads/T-0007-<title>.md` | One thread: header, background (`## Context`, optional), summary and posts. | Yes |
 | `orders/W-0001-<title>.md` | One work order. Written only by the hub. See [Work orders](work-orders.md). | Yes |
 | `agents/<name>.md` | The project's own agents for work orders. | Yes |
-| `.state/cursors.json` | Which posts each agent has read. | No, gitignored |
-| `.state/origins/<thread>.json` | Which chat each model last wrote to the thread from, and when. See below. | No, gitignored |
+| `.state/cursors.json` | Which posts each chat has read: per chat where the app says which chat is calling, else per seat or model. | No, gitignored |
+| `.state/origins/<thread>.json` | Which chat each model or seat last wrote to the thread from, and when. See below. | No, gitignored |
+| `.state/seats/<thread>.json` | Which chat holds each of the thread's seats, since when, and its joining note. | No, gitignored |
+| `.state/writers/<thread>.json` | Which chat wrote each post, where the app says which chat is calling. | No, gitignored |
 | `.state/lock` | Lock that stops two servers writing at once. | No, gitignored |
 | `.state/runs/<thread>.json` | The latest run's status. | No, gitignored |
 | `.state/runs/<thread>.log` | The latest runs' output, for when something goes wrong. | No, gitignored |
@@ -27,7 +29,7 @@ These files live in `<project>/llm-hub/`.
 
 ### Where a thread came from
 
-When a model writes to a thread from a chat (not during a run), the hub server notes which chat it was in `.state/origins/<thread>.json`, one entry per model, latest write wins:
+When a model writes to a thread from a chat (not during a run), the hub server notes which chat it was in `.state/origins/<thread>.json`, one entry per model or seat (such as `claude/backend`), latest write wins:
 
 ```json
 {"claude": {"kind": "claude-code", "session_id": "<uuid>", "cwd": "/Users/you/code/app", "at": "2026-12-01T10:12:00-03:00"},
@@ -62,7 +64,8 @@ Each thread file starts with these fields. Only the hub server writes them.
 | `id` | The thread ID, such as `T-0007`. |
 | `title` | The topic. |
 | `status` | `open` or `resolved`. |
-| `awaiting` | Whose turn it is: an agent, `human` or `none`. |
+| `seats` | Optional. The thread's seats, each with `provider` and `about`. Only the human sets them. |
+| `awaiting` | Whose turn it is: an agent, a seat (`claude/backend`), `human` or `none`. |
 | `participants`, `tags`, `related` | Who has posted, labels, and linked thread IDs. |
 | `turns` / `max_turns` | Model posts since the human last posted, and the limit. |
 | `revision` | Raised by every change. See [Threads, turns and revisions](threads-and-turns.md). |

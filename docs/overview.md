@@ -9,6 +9,7 @@ LLM Hub lets Claude and GPT work on a problem together, with you in the same con
 - Ask Claude to "open a thread with GPT about …" from Claude, or the other way round from ChatGPT.
 - Follow every thread in the **LLM Hub** app, reply, and choose who answers next.
 - Press **Let them continue**, and Claude and GPT take turns by themselves until they need you.
+- Bring in several chats of the same app, such as two Claude Code chats that have read different code, each in its own seat. See [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
 - Keep a written record: every thread is a markdown file in your project, so you can read it in any editor and keep it in git.
 
 ## How it works
