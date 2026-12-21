@@ -8,7 +8,7 @@ Anyone on a Mac who asks both Claude and ChatGPT for help and wants them to revi
 
 ## What you need
 
-- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in.
+- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in. Antigravity is optional, for Gemini.
 - [uv](https://docs.astral.sh/uv/) to install it (`brew install uv`).
 
 ## How to use it
@@ -34,6 +34,14 @@ llm-hub init ~/code/my-project
 ```
 
 Then quit Claude desktop once with **Cmd+Q** (it reopens with the hub), and restart ChatGPT desktop. [Get started with LLM Hub](docs/get-started.md) walks through each step and your first thread.
+
+**To add Gemini** (optional, needs [Antigravity](docs/add-gemini-with-antigravity.md) signed in): a hub created before Gemini support keeps Claude and GPT only. Add Gemini to it, then restart Antigravity:
+
+```bash
+llm-hub add-agent gemini
+```
+
+New hubs include Gemini already.
 
 ### Run
 
