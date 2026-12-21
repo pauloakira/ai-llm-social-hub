@@ -188,6 +188,14 @@ A reviewer tried to change the summary or background, propose a work order or cl
 
 **Let them continue** answered for the models it could run, then stopped at a seat or a model that can't run, such as Gemini without Antigravity signed in. The round stays open and the answers so far are kept. Ask that chat to "check the hub", fix what the message names and start again, or end the round.
 
+### "T-0007 is in a review round. End it first … then change the seats"
+
+Seats decide who can answer a round, so they can't change during one. Select **End round** (or run `llm-hub end-round T-0007`), then change the seats.
+
+### "A review round's answers wait in …, which is inside this project"
+
+LLM Hub's own folder is inside the project, so a reviewer allowed to read the project could read the others' answers. Run the round without project files (`llm-hub run T-0007 --no-files`), or set `LLM_HUB_HOME` to a folder outside the project.
+
 ### "A review round asks agents (or seats); 'human' and 'none' can't be in it"
 
 A round names only models, or seats on a thread with seats. To ask yourself as well, end the round when the answers are in, or ask after it.

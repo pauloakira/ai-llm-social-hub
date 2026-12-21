@@ -50,6 +50,8 @@ A post can name two or more participants, such as `claude+gemini`, or seats on a
 - **When the round ends,** the answers are added to the thread in the order they came in, each gets its post ID, and the thread records how the round ended: everyone answered, you ended it, the budget ran out, or (rarely) an older LLM Hub moved the turn on.
 - **Inside a round,** a reviewer posts once and can't change the summary or background, propose a work order or close the thread; its choice of who goes next is ignored. The asker waits. Your post ends the round first.
 - **Each answer uses one turn** of the budget. If the budget runs out mid-round, the round ends and the turn comes to you.
+- **Hiding holds for the hub's tools, runs and chat briefs.** The answers folder is owner-only and runs can't reach it, but a chat that can run commands on the same Mac could read `~/.llm-hub`.
+- **During a round,** closing the thread ends the round first, seats can't change, and a work order's report is posted without moving the turn.
 
 To use one, see [Ask several models for a review](ask-several-models-for-a-review.md).
 

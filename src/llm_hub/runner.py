@@ -938,6 +938,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                         only_seats = all(seat_of(n) for n in status["pending"])
                         return finish("done" if only_seats else "failed", round_stuck(tid, status, stuck))
                     awaiting = runnable[0]
+                    if files and (problem := round_exposed(hub, tid)):
+                        return finish("failed", problem)
                 if seat_of(awaiting):
                     return finish("done", seat_turn(tid, awaiting))
                 agent = agents.get(awaiting)
@@ -998,7 +1000,8 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 out.flush()
 
                 after = hub.get(tid)
-                mine = [p for p in after.posts[before:] if p.author == awaiting]
+                # In a round only the answer counts (a work order's report can land under the reviewer's name).
+                mine = [] if status else [p for p in after.posts[before:] if p.author == awaiting]
                 after_round = hub.round_status(after)
                 answered = bool(status) and (not after_round or awaiting in after_round["answered"])
                 if mine or answered or after.meta["status"] != "open":
@@ -1033,10 +1036,24 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
             state.agent_pgid = 0
 
 
+def round_exposed(hub: Hub, tid: str) -> str | None:
+    """Why a review turn can't be given the project's files: the folder where the round's answers wait is inside the
+    project (say, LLM_HUB_HOME is in it, or the project is the home folder), so a reviewer could read the others'."""
+    project = Path(os.path.realpath(hub.root.parent))
+    rounds = Path(os.path.realpath(hub._round_path(tid).parent.parent))
+    if rounds == project or project in rounds.parents:
+        return (f"A review round's answers wait in {rounds}, which is inside this project, so a reviewer that can "
+                f"read the project could read the others' answers. Run the round without project files (`llm-hub run "
+                f"{tid} --no-files` in Terminal), or set LLM_HUB_HOME to a folder outside the project.")
+    return None
+
+
 def round_log(hub: Hub, tid: str) -> Path:
     """Where a run keeps the output of review turns: beside the round's answers, outside the project."""
+    hub._round_dir(tid)
     path = hub._round_path(tid).with_suffix(".log")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+    path.chmod(0o600)
     return path
 
 

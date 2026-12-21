@@ -269,6 +269,11 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
                                                   + (" · review round" if status else "")))
             out.append("Seats are for chats that know different things. Take one only if it fits what this chat "
                        "knows, or the user asked: join_thread(thread_id, seat, context).")
+        waiting = h.my_rounds(agent, conversation)
+        if waiting:
+            out.append("\n## Waiting on your review rounds (not your turn)")
+            out += [format_line(r["thread"], f" · you asked {', '.join(r['asked'])} about {r['question']} · answered: "
+                                             f"{len(r['answered'])} of {len(r['asked'])}") for r in waiting]
         out.append("\n## Unread elsewhere")
         out += [format_line(t, f" · {n} unread") for t, n in fyi] or ["(nothing)"]
         if my_turn:

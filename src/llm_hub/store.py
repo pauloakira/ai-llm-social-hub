@@ -447,10 +447,17 @@ class Hub:
             return {"question": question, "answers": []}
         return data
 
+    def _round_dir(self, thread_id: str) -> Path:
+        """The folder of this hub's open rounds, created owner-only (0700, like the rounds folder above it)."""
+        folder = self._round_path(thread_id).parent
+        for path in (folder.parent, folder):
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.chmod(0o700)
+        return folder
+
     def _save_round_file(self, thread_id: str, data: dict) -> None:
-        path = self._round_path(thread_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._atomic_write(path, json.dumps(data, indent=2))
+        self._round_dir(thread_id)
+        self._atomic_write(self._round_path(thread_id), json.dumps(data, indent=2))  # mkstemp: 0600
 
     def round_answers(self, thread: Thread) -> list[dict]:
         """The open round's answers so far, in the order they came: {"author", "body", "type", "re", "ts", ...}.
@@ -671,6 +678,17 @@ class Hub:
                 if n:
                     fyi.append((thread, n))
         return my_turn, fyi
+
+    def my_rounds(self, agent: str, conversation: str | None = None) -> list[dict]:
+        """The open rounds `agent` (or the seat this conversation holds) asked for: round_status() without the
+        answers, so an asker waiting on a round sees who has answered, never what."""
+        result = []
+        for thread in self.threads(status="open"):
+            status = self.round_status(thread)
+            me = self.speaker_on(thread, agent, None, conversation) if status else None
+            if status and status["asker"] in (agent, me):
+                result.append({"thread": thread, **{k: status[k] for k in ("asked", "answered", "pending", "question")}})
+        return result
 
     def open_seats(self, agent: str, conversation: str | None = None) -> list[Thread]:
         """Open threads whose turn is with a free seat of `agent`: one no chat has taken. A seat another chat
@@ -940,10 +958,12 @@ class Hub:
     def _append_post(
         self, thread: Thread, author: str, body: str, hand_to: str, post_type: str, re_: str | None,
         *, resolve: bool = False, count_turn: bool = True, conversation: str | None = None, mark_read: bool = True,
+        keep_round: bool = False,
     ) -> tuple[Post, list[str]]:
         """Append a post to `thread` and save it. The caller holds the lock and has checked the write rules.
         `count_turn=False` is for posts the hub itself writes (a work order's run report and review): they don't
-        spend the thread's turn budget, and don't reset it either."""
+        spend the thread's turn budget, and don't reset it either. `keep_round=True` (with hand_to the current
+        `awaiting`) leaves an open review round as it is, like a joining note."""
         notes: list[str] = []
         meta = thread.meta
         if re_ and not thread.post(re_):
@@ -969,7 +989,7 @@ class Hub:
         if resolve:
             meta["status"] = "resolved"
             meta["resolved_by"] = author
-        if post_type != JOIN:
+        if post_type != JOIN and not keep_round:
             if ROUND_JOIN in hand_to:  # a hand-off to several opens a review round on this post
                 meta["round"] = {"asker": author, "asked": hand_to.split(ROUND_JOIN), "question": post.id}
                 self._round_path(thread.id).unlink(missing_ok=True)
@@ -995,6 +1015,9 @@ class Hub:
         declared = self._check_seats(seats)
         with self._lock():
             thread = self._load(thread_id)
+            if thread.round:  # seats decide who may answer; changing them would change who is in the round
+                raise HubError(f"{thread.id} is in a review round. End it first (End round in the app, or "
+                               f"`llm-hub end-round {thread.id}`), then change the seats.")
             for awaiting in (thread.meta.get("awaiting") or "").split(ROUND_JOIN):
                 if seat_of(awaiting) and f"{declared.get(seat_of(awaiting), {}).get('provider')}/{seat_of(awaiting)}" != awaiting:
                     raise HubError(f"The turn on {thread.id} is with the {seat_of(awaiting)} seat. Hand it to someone "

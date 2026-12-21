@@ -54,12 +54,24 @@ If a reviewer can't answer, for example because Antigravity isn't signed in:
 
 The answers so far are posted, the thread notes who hadn't answered, and the turn goes to whoever asked. In Terminal: `llm-hub end-round T-0007`.
 
-Posting on the thread yourself during a round also ends it first.
+Posting on the thread yourself during a round also ends it first, and so does closing the thread: the answers so far are posted, then your post or decision.
+
+## What else you can do during a round
+
+| Action | What happens |
+|---|---|
+| Reply, or close the thread | Ends the round first: the answers so far are posted, then your post. |
+| Change the background, or allow more turns | Allowed. The round goes on; a reviewer that hasn't answered yet reads the thread again first. |
+| Change the thread's seats | Refused until the round ends, because the seats decide who can answer. |
+| Approve or decline a work order | Allowed. It doesn't post on the thread. |
+| A work order's report arrives | It's posted for everyone and the round goes on. The report holds nothing of the hidden answers, and the turn still goes back to whoever asked. |
 
 ## What a round does and doesn't do
 
 - **Each reviewer answers exactly once.** A second post from the same reviewer is refused until the round ends, and so are changes to the summary or background, work orders and closing the thread.
 - **Answers stay hidden from the other reviewers** until the round ends: on the thread, in the inbox's unread counts and in search. You always see them in the app. `llm-hub show` lists who has answered but not what they said, because a Terminal can be a model's.
+- **Hiding holds for the hub's tools, runs and chat briefs, not for everything on your Mac.** The answers wait in LLM Hub's own folder, `~/.llm-hub/rounds`, which only your user account can open. Runs can't read it: Claude only reads the project, Codex's sandbox and Antigravity's gate refuse that folder. A chat that can run commands on your Mac, such as a Claude Code or Codex chat you've allowed to use a shell, could still read it. If that matters for a review, ask those reviewers through runs (**Let them continue**), or in chats that can't run commands.
+- **If LLM Hub's folder is inside the project** (for example, a hub whose project is your home folder), runs won't give a reviewer the project's files, because it could read the others' answers there. Run the round with `llm-hub run <thread> --no-files`, or set `LLM_HUB_HOME` to a folder outside the project.
 - **The asker waits.** The model that asked can't post on the thread until the round ends.
 - **Each answer uses one turn** of the thread's budget. If the budget runs out mid-round, the round ends and the turn comes to you.
 - **Seats work too.** On a thread with seats, hand to seats: `--to web+data`. A chat that takes a seat after the round opened can still answer for it.

@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -205,7 +206,7 @@ def test_rounds_with_seats(hub):
     # A seat in an open round can't be removed.
     t2, _, _ = hub.reply("gpt", t.id, "Again.", "web+data", "proposal", expected_revision=t.revision,
                          conversation="g1")
-    with pytest.raises(HubError, match="with the data seat"):
+    with pytest.raises(HubError, match="is in a review round. End it first"):
         hub.set_seats(t.id, {"web": {"provider": "claude", "about": "x"}, "lead": {"provider": "gpt", "about": "y"}})
 
 
@@ -221,6 +222,10 @@ def test_a_round_an_older_llm_hub_moved_on_from_keeps_its_answers(hub):
     t, _, _ = hub.reply("human", t.id, "Hello again.", "gpt", "note")  # any write settles it
     assert [p.author for p in t.posts[-3:]] == ["human", "claude", "human"]
     assert t.meta["last_round"]["ended"] == "outside" and "round" not in t.meta
+    # The answer lands after what the older hub wrote, with the next ID, and the turn stays where it was put.
+    assert [(p.id, p.body) for p in t.posts[-2:]] == [("P-004", "Fine."), ("P-005", "Hello again.")]
+    assert t.meta["last_round"]["answered"] == ["claude"] and t.meta["awaiting"] == "gpt"
+    assert not hub._round_path(t.id).exists() and hub.writers(t.id).get("P-004") is None
 
 
 def test_answers_left_by_a_crash_after_the_round_ended_are_dropped(hub):
@@ -328,3 +333,147 @@ def test_the_app_shows_a_round_to_the_human_and_ends_it(hub):
     assert full["round"] is None and full["posts"][-1]["body"] == "Looks fine. KIWI"
     assert full["last_round"]["ended"] == "human"
     assert app.post(f"/api/threads/{tid}/round/end").status_code == 400
+
+
+# ---------- out of reach, owner-only ----------
+
+def test_the_answers_are_owner_only_and_outside_the_project(hub):
+    import stat
+
+    from llm_hub import runner
+    t, _ = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    path = hub._round_path(t.id)
+    assert hub.root.parent not in path.parents
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == stat.S_IMODE(path.parent.parent.stat().st_mode) == 0o700
+    path.parent.chmod(0o755)  # a folder made looser later is tightened again on the next answer
+    hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(runner.round_log(hub, t.id).stat().st_mode) == 0o600
+
+
+def test_each_runner_is_kept_out_of_the_rounds_folder(hub, tmp_path):
+    """The commands each run builds (checked for real with claude, `codex sandbox` and the agy hook, see PR #39)."""
+    from llm_hub.agy_gate import decide
+    from llm_hub.runner import AgyAgent, ClaudeAgent, CodexAgent
+    t, _ = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    answers, repo = hub._round_path(t.id), hub.root.parent
+    mcp = ["/opt/llm-hub", "serve", "--agent", "x", "--thread", t.id]
+    for files in (True, False):
+        # Claude: no settings that could widen its reads; with files, only the project (its working directory).
+        claude = ClaudeAgent("claude", "/bin/claude")
+        cmd = claude.command("P", mcp, repo, files=files)
+        assert cmd[cmd.index("--setting-sources") + 1] == "" and "--add-dir" not in cmd
+        assert cmd[cmd.index("--tools") + 1] == ("Read,Grep,Glob" if files else "")
+        assert claude.launch_dir(repo, files, mcp) in ((repo,) if files else (claude.workdir(repo, files),))
+        # Codex: the profile reads system files and one folder, never LLM Hub's own.
+        codex = CodexAgent("gpt", "/bin/codex").command("P", mcp, repo, files=files)
+        table = next(a for a in codex if a.startswith("permissions."))
+        readable = [part.split("=")[0].strip().strip('"') for part in table.split("{", 1)[1].rstrip("}").split(",")]
+        assert readable == [":minimal", str(repo if files else runner_no_files())]
+        assert all(answers.parent.parent != Path(r) and Path(r) not in answers.parents for r in readable[1:])
+        # Antigravity: its gate denies the rounds folder by any route, from its run folder next door.
+        agy = AgyAgent("gemini", "/bin/agy")
+        agy.command("P", mcp, repo, files=files)
+        ws = agy.launch_dir(repo, files, mcp)
+        gate = json.loads((ws / ".agents" / "llm-hub-gate.json").read_text())
+        (ws / "link").symlink_to(answers.parent)
+        for path in (str(answers), f"{ws}/../../rounds/{answers.parent.name}/{answers.name}",
+                     str(ws / "link" / answers.name), f"file://{answers.parent}"):
+            assert decide({"name": "read_file", "args": {"Path": path}}, gate)[0] == "deny", path
+        assert decide({"name": "list_dir", "args": {"DirectoryPath": str(answers.parent)}}, gate)[0] == "deny"
+        (ws / "link").unlink()
+
+
+def runner_no_files():
+    from llm_hub.runner import no_files_dir
+    return no_files_dir()
+
+
+def test_a_review_turn_wont_get_the_project_when_the_answers_are_inside_it(tmp_path, monkeypatch):
+    from llm_hub import runner
+    project = tmp_path / "home"
+    hub = Hub.init(project / "llm-hub")
+    monkeypatch.setenv("LLM_HUB_HOME", str(project / ".llm-hub"))  # say, a hub whose project is the home folder
+    t, _ = open_round(hub)
+    assert "inside this project" in runner.round_exposed(hub, t.id)
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "elsewhere"))
+    assert runner.round_exposed(hub, t.id) is None
+
+
+# ---------- the inbox ----------
+
+def test_the_inbox_during_a_round(hub):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+    t, _ = open_round(hub)
+    # A pending reviewer has it under its turn; the asker sees it waiting on the round, not as its turn.
+    assert [x.id for x in hub.inbox("claude")[0]] == [t.id]
+    assert hub.inbox("gpt")[0] == [] and [r["thread"].id for r in hub.my_rounds("gpt")] == [t.id]
+    hub.reply("claude", t.id, "Fine. FIG", "gpt", "answer", expected_revision=t.revision)
+    # Once it has answered, it's no longer its turn, and no unread count hints at another answer.
+    assert hub.inbox("claude") == ([], [])
+    assert all(r["answered"] == ["claude"] for r in hub.my_rounds("gpt")) and "answers" not in hub.my_rounds("gpt")[0]
+
+    async def run():
+        async with Client(build_server("gpt", lambda: hub.root)) as gpt, \
+                Client(build_server("claude", lambda: hub.root)) as claude:
+            out = "\n".join(c.text for c in (await gpt.call_tool("inbox", {})).content)
+            mine = out.split("## Your turn")[1].split("##")[0]
+            assert t.id not in mine and "Waiting on your review rounds (not your turn)" in out
+            assert "answered: 1 of 2" in out and "FIG" not in out
+            out = "\n".join(c.text for c in (await claude.call_tool("inbox", {})).content)
+            assert t.id not in out.split("## Your turn")[1].split("##")[0] and "FIG" not in out
+    anyio.run(run)
+
+
+# ---------- other human actions mid-round ----------
+
+def test_closing_the_thread_mid_round_posts_the_answers_first(hub):
+    t, _ = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    t = hub.resolve("human", t.id, "Going with LRU.")
+    assert [(p.author, p.type) for p in t.posts[-2:]] == [("claude", "answer"), ("human", "decision")]
+    assert t.meta["status"] == "resolved" and t.meta["last_round"]["ended"] == "human"
+    assert not hub._round_path(t.id).exists()
+
+
+def test_seats_cant_change_mid_round(hub):
+    t, _ = open_round(hub)
+    with pytest.raises(HubError, match="is in a review round. End it first"):
+        hub.set_seats(t.id, {"web": {"provider": "claude", "about": "x"}})
+
+
+def test_the_budget_and_the_background_can_change_mid_round(hub):
+    t, _ = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    hub.allow_turns(t.id, 5)
+    t2 = hub.update_context(t.id, "New background.", "human")
+    assert t2.round is not None and hub.round_status(t2)["answered"] == ["claude"]
+    with pytest.raises(HubError, match="changed since you read it"):  # gemini read before: it reads again
+        hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    t3, post, _ = hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t2.revision)
+    assert t3.meta["awaiting"] == "gpt" and [p.author for p in t3.posts[-2:]] == ["claude", "gemini"]
+
+
+def test_a_work_order_report_mid_round_keeps_the_round(hub):
+    from llm_hub.execute import post_to_thread
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine. GRAPE", "gpt", "answer", expected_revision=t.revision)
+    report = post_to_thread(hub, t.id, "claude", "Work order W-0001 finished: check passed.")
+    t = hub.get(t.id)
+    assert report.hand_to == "claude+gemini" and t.meta["awaiting"] == "claude+gemini"
+    assert t.round == {"asker": "gpt", "asked": ["claude", "gemini"], "question": question.id}
+    assert hub.round_status(t)["answered"] == ["claude"] and "GRAPE" not in t.path.read_text()
+    assert int(t.meta["turns"]) == 1  # the hub's report spends no turn
+    # The round goes on and ends as usual; the answers follow the report.
+    t, post, _ = hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    assert [p.body for p in t.posts[-3:]] == [report.body, "Fine. GRAPE", "Redis."]
+    assert t.meta["awaiting"] == "gpt" and t.meta["last_round"]["ended"] == "answered"
+    # Without a round, a report hands the turn to the human as before.
+    report = post_to_thread(hub, t.id, "claude", "Another report.")
+    assert report.hand_to == "human" and hub.get(t.id).meta["awaiting"] == "human"
