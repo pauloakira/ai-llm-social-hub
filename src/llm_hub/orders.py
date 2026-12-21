@@ -122,6 +122,9 @@ def parse_agent(text: str, path: Path | None = None, source: str = "built-in", b
     if not description:
         raise HubError(f"{where}: add a one-line description, so people know when to pick this agent.")
     model = str(meta.get("model") or "").strip()
+    if model == "gemini":
+        raise HubError(f"{where}: Gemini (Antigravity) can't run work orders yet, because LLM Hub can't yet lock its "
+                       "command-line tool down the way it does Claude Code and Codex. Use claude or gpt.")
     if model not in MODELS:
         raise HubError(f"{where}: model must be one of {', '.join(MODELS)}.")
     instructions = body.strip()

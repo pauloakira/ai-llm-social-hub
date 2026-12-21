@@ -1,10 +1,12 @@
 """`llm-hub setup`: wire the hub into every app on this machine in one idempotent step.
 
 Targets (each skipped when its app isn't installed):
-- skills: ~/.claude/skills/llm-hub (Claude Code) and ~/.codex/skills/llm-hub (ChatGPT desktop / Codex)
+- skills: ~/.claude/skills/llm-hub (Claude Code), ~/.codex/skills/llm-hub (ChatGPT desktop / Codex) and
+  ~/.gemini/config/skills/llm-hub (Antigravity, its app and its `agy` CLI)
 - Claude Code: user-scope MCP server, via the `claude` CLI
 - Claude desktop: mcpServers entry in claude_desktop_config.json (deferred to the moment Claude quits while it runs)
 - ChatGPT desktop / Codex: [mcp_servers.llm-hub] in ~/.codex/config.toml
+- Antigravity: mcpServers entry in ~/.gemini/config/mcp_config.json, which its app and `agy` share
 - Claude Chat tab skill: a zip in ~/.llm-hub/skills to upload in Claude's settings (it can't be installed from here)
 - LLM Hub.app: a launcher in ~/Applications that opens the hub app (`llm-hub app`) in the browser
 
@@ -61,7 +63,8 @@ def _same_tree(a: Path, b: Path) -> bool:
 
 def skills(home: Path, dry_run: bool, uninstall: bool) -> list[Step]:
     steps = []
-    for app, root, flavor in (("Claude Code", home / ".claude", "claude"), ("ChatGPT/Codex", home / ".codex", "gpt")):
+    for app, root, flavor in (("Claude Code", home / ".claude", "claude"), ("ChatGPT/Codex", home / ".codex", "gpt"),
+                              ("Antigravity", antigravity_dir(home), "gemini")):
         target = f"skill · {app}"
         dest = root / "skills" / SERVER
         if not root.is_dir():
@@ -231,6 +234,44 @@ def codex(home: Path, command: str, dry_run: bool, uninstall: bool) -> Step:
     return Step(target, status, str(path))
 
 
+# ---------- Antigravity ----------
+
+def antigravity_dir(home: Path) -> Path:
+    """Antigravity's global customizations (MCP servers, skills, rules), shared by its app and the `agy` CLI."""
+    return home / ".gemini" / "config"
+
+
+ANTIGRAVITY_ARGS = ["serve", "--agent", "gemini"]
+
+
+def antigravity(home: Path, command: str, dry_run: bool, uninstall: bool) -> Step:
+    """The llm-hub entry in Antigravity's global mcp_config.json. Other servers and the entry's own extra keys
+    (such as `disabled`, which `agy mcp disable` sets) are kept."""
+    target = "MCP · Antigravity"
+    path = antigravity_dir(home) / "mcp_config.json"
+    if not path.parent.is_dir():
+        return Step(target, "skipped", f"{path.parent} not found")
+    text = path.read_text() if path.exists() else ""
+    config = json.loads(text) if text.strip() else {}
+    servers = config.setdefault("mcpServers", {})
+    current = servers.get(SERVER)
+    if uninstall:
+        if current is None:
+            return Step(target, "absent", str(path))
+        del servers[SERVER]
+        status = "removed"
+    elif isinstance(current, dict) and current.get("command") == command and current.get("args") == ANTIGRAVITY_ARGS:
+        return Step(target, "present", str(path))
+    else:
+        status = "updated" if current is not None else "added"
+        servers[SERVER] = {**(current if isinstance(current, dict) else {}), "command": command,
+                           "args": list(ANTIGRAVITY_ARGS)}
+    if not dry_run:
+        _backup(path, dry_run)
+        path.write_text(json.dumps(config, indent=2) + "\n")
+    return Step(target, status, str(path))
+
+
 # ---------- LLM Hub.app ----------
 
 APP_NAME = "LLM Hub"
@@ -296,6 +337,7 @@ def run_setup(
         ("MCP · Claude Code", lambda: claude_code(command, claude_bin, dry_run, uninstall)),
         ("MCP · Claude desktop", lambda: claude_desktop(home, command, dry_run, uninstall, running, claude_loaded)),
         ("MCP · ChatGPT/Codex", lambda: codex(home, command, dry_run, uninstall)),
+        ("MCP · Antigravity", lambda: antigravity(home, command, dry_run, uninstall)),
         ("app · LLM Hub.app", lambda: app_launcher(home, command, dry_run, uninstall)),
     ):
         try:

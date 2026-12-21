@@ -577,7 +577,7 @@ def notify(message: str) -> None:
 # ---------- the loop ----------
 
 def display(agent: str) -> str:
-    return {"claude": "Claude", "gpt": "GPT", HUMAN: "You"}.get(agent, agent)
+    return {"claude": "Claude", "gpt": "GPT", "gemini": "Gemini", HUMAN: "You"}.get(agent, agent)
 
 
 def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locked: bool = False) -> tuple[Hub, str]:

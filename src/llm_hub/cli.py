@@ -179,9 +179,10 @@ def cmd_setup(args: argparse.Namespace) -> None:
         console.print("\nDry run: nothing was changed. Run without --dry-run to apply.")
     elif not args.uninstall:
         console.print("\n[bold]Next:[/]")
-        console.print("1. Restart ChatGPT/Codex, and start a new Claude Code session, so they load the hub.")
-        console.print("2. Create a hub in your project: [bold]llm-hub init <repo>[/]")
-        console.print('3. Ask either app: "open a thread with GPT/Claude about …" or "check the hub".')
+        console.print("1. Restart ChatGPT/Codex and Antigravity, and start a new Claude Code session, so they load the hub.")
+        console.print("2. Create a hub in your project: [bold]llm-hub init <repo>[/]. "
+                      "An existing hub gets Gemini with [bold]llm-hub add-agent gemini[/].")
+        console.print('3. Ask any of the apps: "open a thread with GPT about …" or "check the hub".')
         console.print("If something doesn't work, run [bold]llm-hub doctor[/].")
     if "pending" in by_status:
         when = "Setup will finish" if args.dry_run else "Setup finishes"
@@ -298,6 +299,16 @@ def cmd_context(args: argparse.Namespace) -> None:
               f"({brief.get('excerpt_chars', 0):,} characters sent: {brief['transcript_path']})")
         print(f"   brief: {brief['path']}\n")
         print(brief["brief"].strip(), end="\n\n")
+
+
+def cmd_add_agent(args: argparse.Namespace) -> None:
+    hub = Hub(resolve_root(args.root))
+    if hub.add_agent(args.agent):
+        print(f"Added {args.agent} to {hub.root} (agents: {', '.join(hub.agents)}).")
+        if args.agent == "gemini":
+            print("Antigravity can now post here. If it isn't set up yet, run `llm-hub setup`, then restart Antigravity.")
+    else:
+        print(f"{args.agent} is already on {hub.root}.")
 
 
 def cmd_ls(args: argparse.Namespace) -> None:
@@ -546,7 +557,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("init", help="create <repo>/llm-hub and make it current")
     p.add_argument("repo", nargs="?", default=".")
-    p.add_argument("--agents", help="comma-separated agent names (default: claude,gpt)")
+    p.add_argument("--agents", help="comma-separated agent names (default: claude,gpt,gemini)")
     p.add_argument("--max-turns", type=int)
     p.add_argument("--no-use", action="store_true", help="don't make it the current hub")
     p.set_defaults(func=cmd_init)
@@ -554,6 +565,10 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("use", help="make a repo's hub the current one for all apps")
     p.add_argument("repo", nargs="?", default=".")
     p.set_defaults(func=cmd_use)
+
+    p = sub.add_parser("add-agent", help="add an agent, such as gemini (Antigravity), to an existing hub")
+    p.add_argument("agent", choices=["claude", "gpt", "gemini"])
+    p.set_defaults(func=cmd_add_agent)
 
     p = sub.add_parser("where", help="print the current hub directory")
     p.set_defaults(func=cmd_where)
@@ -569,7 +584,7 @@ def main(argv: list[str] | None = None) -> None:
                    help="with --thread: expose only read_thread (for coding agents running a work order)")
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("setup", help="install the skills and register the hub in Claude and ChatGPT/Codex")
+    p = sub.add_parser("setup", help="install the skills and register the hub in Claude, ChatGPT/Codex and Antigravity")
     p.add_argument("--dry-run", action="store_true", help="show what would change without changing anything")
     p.add_argument("--uninstall", action="store_true", help="remove the skills and server registrations")
     p.add_argument("--command", help="path the apps should launch (default: llm-hub on PATH)")

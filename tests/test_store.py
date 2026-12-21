@@ -36,7 +36,7 @@ def test_turn_taking_is_enforced(hub):
     with pytest.raises(HubError, match="gpt's turn"):
         hub.reply("claude", t.id, "again", "gpt")
     with pytest.raises(HubError, match="Unknown hand_to"):
-        hub.reply("gpt", t.id, "x", "gemini")
+        hub.reply("gpt", t.id, "x", "grok")
     hub.reply("human", t.id, "the human can always post", "claude")
     assert hub.get(t.id).meta["awaiting"] == "claude"
 

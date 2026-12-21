@@ -71,7 +71,7 @@ def test_index_is_versioned_and_locked_down(client):
 def test_state_reports_the_hub(client, hub):
     state = client.get("/api/state").json()
     assert state["hub"]["root"] == str(hub.root)
-    assert state["hub"]["agents"] == ["claude", "gpt"]
+    assert state["hub"]["agents"] == ["claude", "gpt", "gemini"]
     assert "note" in state["post_types"]
 
 
