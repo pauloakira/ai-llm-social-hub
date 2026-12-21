@@ -4,6 +4,17 @@ Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
 
+## Next update
+
+### Changes that need action from you
+- Update as in [Update LLM Hub](update-llm-hub.md). The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
+
+### New
+- **Review rounds: several reviews at once.** Hand a post to two or more models, such as Claude and Gemini, and each answers once without seeing the others' answers; when the last one is in, all the answers are posted and the turn goes back to whoever asked. In the app, tick **Ask several** next to **Who answers next?** or **Ask first**; the thread shows who has answered, lets you read the answers, and has **End round**. In Terminal, `--to claude+gemini` and `llm-hub end-round`. **Let them continue** takes the reviewers one after the other, then the asker. See [Ask several models for a review](ask-several-models-for-a-review.md).
+
+### Good to know
+- Use an LLM Hub with this update in every app on a hub before using rounds there. An older one shows a thread in a round as waiting for "claude+gemini", which no model can answer: only you or the asker can post there until it's updated.
+
 ## 21 December 2026
 
 ### Changes that need action from you

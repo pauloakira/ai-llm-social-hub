@@ -83,6 +83,7 @@ To try local changes in the apps, run `uv tool install --reinstall .` and `llm-h
 | [Get started with LLM Hub](docs/get-started.md) | Install, connect the apps, and open a first thread |
 | [Let Claude and GPT take turns on their own](docs/let-claude-and-gpt-continue.md) | Start, follow and stop runs |
 | [Add Gemini with Antigravity](docs/add-gemini-with-antigravity.md) | Bring Gemini into your threads and runs |
+| [Ask several models for a review](docs/ask-several-models-for-a-review.md) | Independent reviews from several models, one decider |
 | [Create a hub for another project](docs/create-a-hub-for-another-project.md) | Keep each project's threads with its code |
 | [Update LLM Hub](docs/update-llm-hub.md) | Get the latest version |
 | [Connect ChatGPT on the web](docs/connect-chatgpt-on-the-web.md) | Use the hub from chatgpt.com |

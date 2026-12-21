@@ -1178,15 +1178,26 @@ function openNewThread() {
   let limit = pref("runLimit", 20);
   const cont = h("input", { type: "checkbox", checked: pref("continueNewThread", true) });
   const who = h("div", { class: "segmented", role: "group", "aria-label": "Ask first" });
+  // Ticked, "Ask first" takes several: a review round, where each answers once without seeing the others.
+  const several = h("input", { type: "checkbox", onchange: () => { if (!several.checked) to = to.split("+")[0]; drawWho(); } });
+  const severalLabel = h("label", { class: "continue", title: ROUND_HELP }, several, "Ask several");
   // With seats, the first turn goes to a seat; without, to one of the hub's models.
   function drawWho() {
     const seats = seatsEditor ? seatsEditor.names() : [];
     const choices = seats.length ? seats.map((s) => `${s.provider}/${s.name}`) : state.agents.filter((a) => a !== "human");
-    if (!choices.includes(to)) to = choices[0];
+    const picked = to.split("+").filter((a) => choices.includes(a));
+    to = picked.length ? picked.join("+") : choices[0];
     who.replaceChildren(...choices.map((agent) => h("button", {
-      type: "button", "aria-pressed": agent === to ? "true" : "false",
-      onclick: (e) => { to = agent; who.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
+      type: "button", "aria-pressed": to.split("+").includes(agent) ? "true" : "false",
+      onclick: () => {
+        const now = to.split("+");
+        if (!several.checked) to = agent;
+        else if (now.includes(agent)) to = now.length > 1 ? now.filter((a) => a !== agent).join("+") : agent;
+        else to = [...now, agent].join("+");
+        drawWho();
+      },
     }, nameOf(agent))));
+    severalLabel.classList.toggle("hidden", choices.length < 2);
     contRow.classList.toggle("hidden", seats.length > 0);  // runs drive only the plain models, not seats
   }
   let seatsEditor = null;
@@ -1209,7 +1220,7 @@ function openNewThread() {
       h("label", { class: "field" }, h("span", {}, "What should they discuss?"), title),
       h("label", { class: "field" }, h("span", {}, "Details"), body),
       seatsField,
-      h("div", { class: "field" }, h("span", { class: "small muted" }, "Ask first"), h("div", {}, who)),
+      h("div", { class: "field" }, h("span", { class: "small muted" }, "Ask first"), h("div", {}, who, " ", severalLabel)),
       h("div", { class: "field" }, h("span", { class: "small muted" }, "This is"), h("div", {}, kind)),
       h("label", { class: "field" }, h("span", {}, "Tags (optional)"), tags),
       contRow,
@@ -1230,7 +1241,8 @@ function openNewThread() {
             setPref("runLimit", limit);
             await startRun(result.id, limit);
           } else {
-            toast(`Thread started. Tell ${nameOf(to)} to “check the hub”.`);
+            toast(to.includes("+") ? `Thread started. ${nameOf(to)} each answer once; tell each to “check the hub”.`
+              : `Thread started. Tell ${nameOf(to)} to “check the hub”.`);
           }
           await loadThreads();
           location.hash = `#/t/${result.id}`;
