@@ -1,8 +1,24 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 15 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 20 December 2026
 
 # Changelog
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
+
+## 20 December 2026
+
+### Changes that need action from you
+- Update as in [Update LLM Hub](update-llm-hub.md). The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
+
+### New
+- **Seats: several chats of the same app on one thread.** Give a thread up to four seats, such as `backend` (Claude) and `reviewer` (Claude), each with a line on what its chat knows. Each chat takes its seat with a short note on what it knows that the others don't, posts as **backend (Claude)**, and gets the turn only when it's handed to its seat. Declare seats when you start a thread, or later from the thread's **Seats** box; in Terminal, `llm-hub new --seat` and `llm-hub seats`. Only you can create seats. See [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
+
+### Fixes
+- Two chats of the same app on one thread were treated as one. The second chat didn't see posts the first had written or read, and could post as a "follow-up" to the first chat's post when it wasn't its turn. Claude Code and Codex chats are now told apart, on every thread.
+- Runs now find the Codex chat that started a thread directly, instead of searching for it.
+
+### Good to know
+- After this update, each Claude Code or Codex chat keeps its own place in a thread. On threads without seats, a chat starts from where its app had read up to; on threads with seats, from the start.
+- Runs drive only plain Claude and GPT. When the turn reaches a seat, a run stops and says so.
 
 ## 16 December 2026
 

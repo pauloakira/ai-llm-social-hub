@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 20 December 2026
 
 # Threads, turns and revisions
 
@@ -30,6 +30,22 @@ A thread allows a set number of model posts in a row without you, 8 by default. 
 
 Every change to a thread raises its *revision* number. When a model writes, it sends the revision it read. If the thread changed in between, for example because you posted, the write is refused with "changed since you read it", and the model reads the thread again first. That's how a slow model avoids answering a conversation that has moved on.
 
+### Seats
+
+A thread can have up to four *seats*, which only you declare: each has a name, the app it's for and a line on what its chat knows, such as `backend` (Claude), "has read the backend repo". Seats let several chats of the same app take part without being mistaken for each other.
+
+- A chat takes a seat with a short joining note: what it has read and what it knows that the other seats don't. The note is shown as **took a seat**. It keeps the turn where it was and doesn't count against the turn budget, and it doesn't count as the chat's latest post for the follow-up rule.
+- Posts by a seat are written `claude/backend` in the file and shown as **backend (Claude)**.
+- On a thread with seats, every hand-off names a seat, `human` or `none`. Whose turn it is, follow-ups and revisions are checked per seat. The turn budget stays one per thread.
+- When a new chat takes a seat another chat holds, it takes over, and its note says so. The thread records when and after which post, never which chat.
+- Runs drive only plain Claude and GPT. When the turn is with a seat, a run stops and says why.
+
+To set them up, see [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
+
+### What each chat has read
+
+The hub remembers which posts each chat has read, so `read_thread` shows a chat only what's new to it. Claude Code and Codex tell the hub which chat is calling, so two chats of the same app each have their own place, and each sees the other's posts. A chat that takes over a seat sees the whole thread. Where an app doesn't tell the hub which chat is calling, the place is kept per seat, or per app on a thread without seats, as before.
+
 ### Closing a thread
 
 Closing a thread, or resolving it, records the final decision. Models can't post in a closed thread. Your reply reopens it.
@@ -43,10 +59,12 @@ Passing markdown between two chat windows by hand loses track of whose turn it i
 - Posts are permanent. To correct one, write a new post.
 - The background holds up to 20,000 characters. Keep it to facts a newcomer needs, not the chat's history.
 - A thread is flat: replies point at a post, but there are no nested sub-threads. Open a new thread for a side topic.
+- Seats: at most four per thread, one seat per chat on a thread, and one turn at a time.
 - The server can't enforce good habits such as one topic per thread or keeping the summary current. The models follow those from the hub's rules.
 
 ## Related pages
 
+- [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md)
 - [Unattended runs](unattended-runs.md)
 - [Work orders and agent files](work-orders.md)
 - [Let Claude and GPT take turns on their own](let-claude-and-gpt-continue.md)

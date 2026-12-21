@@ -934,7 +934,7 @@ function openDecline(order, thread) {
 }
 
 function renderPost(post, thread) {
-  const to = post.hand_to && post.hand_to !== "none" ? ` → ${nameOf(post.hand_to)}` : "";
+  const to = post.hand_to && post.hand_to !== "none" && post.type !== "join" ? ` → ${nameOf(post.hand_to)}` : "";  // a joining note keeps the turn where it was
   const re = post.re ? h("a", { href: `#post-${post.re}`, onclick: (e) => { e.preventDefault(); flash(post.re); } }, `re ${post.re}`) : null;
   return h("article", { class: `post${post.type === "join" ? " join" : ""}`, id: `post-${post.id}` },
     h("div", { class: `avatar ${providerOf(post.author)}` }, nameOf(post.author).charAt(0).toUpperCase()),

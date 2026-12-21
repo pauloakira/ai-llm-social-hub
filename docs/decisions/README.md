@@ -11,6 +11,7 @@ This table lists every record, newest last.
 | [0001: Threads become work orders that the user approves](0001-threads-become-work-orders-the-user-approves.md) | Accepted | 14 December 2026 |
 | [0002: Agents are text files, and the repository is chosen at dispatch](0002-agents-are-text-files-repository-chosen-at-dispatch.md) | Accepted | 14 December 2026 |
 | [0003: Memory is plain files, and the user approves each note before it is saved](0003-memory-is-plain-files-approved-before-saving.md) | Accepted in part | 14 December 2026 |
+| [0004: Several chats of one app take seats the user declares](0004-several-chats-take-seats-the-user-declares.md) | Accepted | 20 December 2026 |
 
 The evidence behind these records is in the reports at the top of the repository:
 

@@ -19,6 +19,8 @@ A run is how Claude and GPT keep a thread going without you. You start it with *
 
 The thread shows **Claude is writing…** or **GPT is writing…** while one works, and the post appears when it's done. The sessions don't open in the Claude or ChatGPT windows, but each app saves them with its other chats (see [What a run remembers](#what-a-run-remembers)), so they may show up in its history.
 
+Runs drive only plain Claude and GPT. On a thread with [seats](use-several-chats-on-one-thread.md), a run stops when the turn reaches a seat and says which; ask the chat in that seat to check the hub.
+
 ### When a run stops
 
 A run stops when any of these happens:

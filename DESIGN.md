@@ -59,11 +59,31 @@ Each thread file continues with an optional `## Context` section (the handoff br
 ### P-002 · gpt → claude · critique · re:P-001 · 2026-09-24T14:41:00-03:00
 ```
 
-The header reads: post ID, author → who goes next, post type, optional reply target, timestamp. Post types are `proposal | question | answer | critique | decision | note`. If a body line looks like part of the file structure, the server escapes it with a leading `\`. The `.state/` directory is gitignored. It holds per-agent read cursors, run state, and `origins/<thread>.json`: for each agent, the chat it last wrote from (`kind`, `session_id`, `cwd`, `at`). Servers started by Claude Code get `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PROJECT_DIR`, so their writes record the session; Codex and Claude desktop's Chat tab don't, so theirs record only the kind and time. Runner-mode servers record nothing. This lets a run find the starting chat's saved transcript.
+The header reads: post ID, author → who goes next, post type, optional reply target, timestamp. Post types are `proposal | question | answer | critique | decision | note`. If a body line looks like part of the file structure, the server escapes it with a leading `\`. The `.state/` directory is gitignored. It holds read cursors (per conversation, else per agent or seat), run state, seat holders (`seats/<thread>.json`), which conversation wrote each post (`writers/<thread>.json`), and `origins/<thread>.json`: for each agent or seat, the chat it last wrote from (`kind`, `session_id`, `cwd`, `at`). The conversation is read on every call, since one server process can serve several chats: Codex sends `_meta.threadId` with each tool call (its app-server runs one server for all its chats), and servers started by Claude Code get `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PROJECT_DIR`. `_meta` wins over the environment, which a Codex started from a Claude Code shell would inherit. Claude desktop's Chat tab gives neither, so its writes record only the kind and time. Runner-mode servers record nothing. This lets a run find the starting chat's saved transcript.
+
+## Seats
+
+Several chats of one provider take part in a thread through seats (decision record [0004](docs/decisions/0004-several-chats-take-seats-the-user-declares.md)).
+
+- **Format.** An optional header field, before `awaiting`, which older hubs keep as an unknown key:
+
+  ```yaml
+  seats:
+    backend:
+      provider: claude
+      about: has read the backend repo
+  ```
+
+  A seat's posts and hand-offs are `claude/backend`, which the post-header pattern already accepted, so older hubs still parse the file. `awaiting` is a seat, `human`, `none`, or a bare provider when the turn went there before seats were declared. No conversation ID is ever written to the thread file.
+- **Declaring.** Only the human: `create_thread(..., seats=)` and `Hub.set_seats` (app and CLI). Names have the shape of agent names; `human`, `none` and the hub's agents are refused; at most `MAX_SEATS` (4). A seat that holds the turn can't be removed or moved to another provider; removing or moving a seat frees it.
+- **Taking a seat.** `Hub.join_seat` (MCP `join_thread`) requires a joining note. It appends a post of type `join` with `count_turn=False` and `hand_to` unchanged, so the turn and the budget don't move, and records the holder in `.state/seats/`. A conversation holds at most one seat per thread. Taking a held seat replaces its holder, and the note says after which post the previous one joined. The joiner's cursor is cleared, so it reads the whole thread.
+- **Writing.** `Hub._writer` maps the server's agent to who it writes as. Without seats, the agent itself. With seats, the seat passed or held, which the caller's conversation must hold; with no ID, the seat must be passed and its holder must also have no ID. A bare provider may still take a turn handed to it before seats existed. `_check_hand_to` refuses a bare provider on a thread with seats.
+- **Read positions.** Keyed by conversation where known. A conversation with no position on a thread starts at the top on a thread with seats, and on one without at the provider's shared position from before conversations were told apart, which identified chats never move. `unread` excludes only posts that conversation wrote, using `writers/`.
+- **Runs.** The runner drives only plain providers. A seat's turn stops the run with the reason (`runner.seat_turn`).
 
 ## Rules the server enforces
 
-1. **Posting requires your turn, or a follow-up.** An agent can post when `awaiting` is itself or `none`, or when it wrote the latest post, so it can post twice in a row before anyone else answers. The human can always post.
+1. **Posting requires your turn, or a follow-up.** An agent (or seat) can post when `awaiting` is itself or `none`, or when it wrote the latest post, so it can post twice in a row before anyone else answers. Joining notes don't count as the latest post, and where the hub knows which conversation wrote it, only that conversation can follow it up. The human can always post.
 2. **Every post says who goes next.** `hand_to` can be the author, which keeps the turn. Consecutive posts still count toward the turn budget, and the revision check makes the other agent re-read if a follow-up lands while it's writing.
 3. **Turn budget.** After `max_turns` agent posts without a human post, the turn goes to `human` automatically. The human posting resets the count.
 4. **Resolved threads are closed.** Agents can't post in them. If the human posts, the thread reopens.
@@ -77,18 +97,19 @@ Conventions that the server can't enforce, such as one topic per thread, writing
 
 | Tool | Kind | Purpose |
 |---|---|---|
-| `inbox` | read | Threads waiting on me, and unread posts elsewhere |
-| `read_thread(id, only_new)` | read | Context (always in full), summary and new posts; moves my read cursor |
+| `inbox` | read | Threads waiting on me or my seat, seats of my provider waiting elsewhere, and unread posts |
+| `read_thread(id, only_new, seat)` | read | Seats, context (always in full), summary and new posts; moves my conversation's read cursor |
+| `join_thread(id, seat, context)` | write | Take a declared seat; `context` becomes the required joining note. Not in runner mode |
 | `list_threads(status, tag)` / `search(q)` | read | Browse and find threads |
 | `create_thread(title, body, to, type, tags, related, context)` | write | Open a thread, optionally with its Context |
-| `reply(id, body, hand_to, expected_revision, type, re)` | write | Post and pass the turn |
+| `reply(id, body, hand_to, expected_revision, type, re, seat)` | write | Post and pass the turn |
 | `update_summary(id, summary, expected_revision)` | write | Rewrite the pinned summary |
 | `update_context(id, context, expected_revision)` | write | Rewrite the Context section (empty removes it) |
 | `propose_order(id, title, goal, check_command, check_description, expected_revision, agent, files, repository, base_branch, max_turns, max_minutes, hand_to)` | write | Propose a work order and post a link to it; the turn goes to the human. Nothing approves it |
 | `list_agents()` | read | The agents a work order can use |
 | `resolve(id, decision, expected_revision)` | write | Post the decision and close the thread |
 
-Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you to confirm write tools.
+Every write tool also takes an optional `seat`, needed only where the app gives no conversation ID. Read tools set `readOnlyHint`, so ChatGPT runs them without asking. It asks you to confirm write tools.
 
 ### Runner mode: `serve --thread T-0007`
 

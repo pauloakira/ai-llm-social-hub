@@ -11,7 +11,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from .store import HUMAN, NOBODY, Post, Thread, provider_of, seat_of
+from .store import HUMAN, JOIN, NOBODY, Post, Thread, provider_of, seat_of
 
 AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", HUMAN: "deep_sky_blue1"}
 FALLBACK_STYLES = ["magenta", "yellow", "cyan", "orchid", "spring_green2"]
@@ -98,8 +98,9 @@ def render_summary(thread: Thread) -> Panel:
 
 def render_post(post: Post) -> Panel:
     title = Text.assemble(
-        (post.id, "bold"), "  ", _name(post.author), (" → ", "grey50"), _name(post.hand_to),
-        ("  ·  ", "grey50"), (post.type, "italic"),
+        (post.id, "bold"), "  ", _name(post.author),
+        *(() if post.type == JOIN else ((" → ", "grey50"), _name(post.hand_to))),  # a joining note passes no turn
+        ("  ·  ", "grey50"), ("took a seat" if post.type == JOIN else post.type, "italic"),
     )
     if post.re:
         title.append(f"  ·  re {post.re}", style="grey50")
