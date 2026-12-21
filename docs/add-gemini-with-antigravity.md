@@ -49,13 +49,14 @@ Antigravity may ask you to approve each hub tool the first time. Approve the `ll
 
 A run starts `agy` in the background for Gemini's turn. It can read the project and use the hub's tools for that one thread. It can't change files, run commands, use the internet, or use your other Antigravity servers. Each turn continues the same Antigravity conversation, so Gemini remembers its earlier turns. See [Unattended runs](unattended-runs.md).
 
+Runs don't start while Antigravity's own settings allow more than the hub's tools. If you choose **Always allow** in Antigravity for a command, a file, a website or another server's tool, Gemini runs stop with a message that names it, until you remove it. **Always allow** on the hub's own tools is fine.
+
 To pick the model a run uses, set `LLM_HUB_GEMINI_MODEL` (for example `gemini-4-hydrogen-low`) where `llm-hub` runs. Otherwise Antigravity's default applies. Runs use your Antigravity plan's quota.
 
 ## What this doesn't cover
 
 - **Work orders.** Gemini can't run or review work orders yet. An agent file with `model: gemini` is refused.
 - **Chat briefs.** Runs don't summarize the Antigravity chat that opened a thread, as they do for Claude Code and Codex. Write what matters in the thread's background.
-- **A Gemini step in a run fails if it reaches outside the project.** Antigravity ends the turn instead of carrying on, and the run tries once more.
 - **Not checked yet:** the Antigravity app's own chat window. `agy` was checked: its chats are told apart on threads with [seats](use-several-chats-on-one-thread.md), the same as Codex chats.
 
 ## Clean up

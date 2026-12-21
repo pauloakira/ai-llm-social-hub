@@ -49,7 +49,12 @@ Each session can't:
 
 `--no-files` removes the project folder too.
 
-Gemini's turns run through Antigravity's `agy`, which loads every MCP server in your Antigravity settings and can't be told to load only some. So a Gemini turn starts in a folder of its own whose settings add only this thread's hub server, runs in Antigravity's plain mode, and gets session settings that allow only that server's tools and refuse file changes, commands, the internet and the hub server your chats use. Your other Antigravity servers load, but their tools need an approval a run can't give, so they're refused. If Gemini tries something it isn't allowed, Antigravity ends that turn, and the run gives it one more try.
+Gemini's turns run through Antigravity's `agy`, which loads every MCP server in your Antigravity settings and can't be told to load only some. It also merges the run's settings with your own, so anything you allowed in Antigravity would apply to a run too. So for each Gemini turn:
+
+- The turn starts in a folder of its own (`agy-runs/` in [LLM Hub's own folder](configuration.md)), whose settings add only this thread's hub server.
+- A check from LLM Hub runs before every tool Gemini uses. It allows only the hub's tools for this thread, and reading files inside the project. It refuses everything else: commands, file changes, the internet, the browser, your other Antigravity servers, the hub server your chats use, subagents and scheduling. Gemini is told and carries on with its turn. Antigravity applies this refusal even where one of your own settings allows the tool.
+- The turn also runs in Antigravity's plain mode, with session settings that refuse the same things.
+- A run doesn't start while your Antigravity settings allow anything beyond the hub's tools, for example after you chose **Always allow** for a command or a site in Antigravity. The message names the setting and the file it's in. Permissions for the hub's own tools don't count.
 
 ### What a run remembers
 

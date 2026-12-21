@@ -184,9 +184,15 @@ Run `llm-hub doctor`. If **MCP · Antigravity** isn't `ok`, run `llm-hub setup` 
 
 Runs use Antigravity's command-line tool, which signs in on its own. Run `agy login` in Terminal, then start the run again.
 
+### Gemini can't take turns on its own while Antigravity allows …
+
+A Gemini run doesn't start while Antigravity's own settings allow more than the hub's tools, because a run would get that permission too. The message names the setting and the file. Remove it in Antigravity's settings (**Permission Grants**), or delete that line from the file, then start the run again. **Always allow** on the hub's own tools doesn't count.
+
+If the message says Antigravity "has a permission grant LLM Hub can't read", LLM Hub found a setting it doesn't recognise, so it stops to be safe. Check the named file's permission grants in Antigravity.
+
 ### Gemini didn't post, twice
 
-Antigravity ends a turn when Gemini tries something a run doesn't allow, such as reading a file outside the project. The run's log (select the thread's last run, or open `<project>/llm-hub/.state/runs/<thread>.log`) shows what it tried. Hand the turn to Gemini again, or ask it in Antigravity.
+Gemini is refused anything a run doesn't allow, such as a command or a file outside the project, and carries on. If it still doesn't post, the run's log (select the thread's last run, or open `<project>/llm-hub/.state/runs/<thread>.log`) shows what it tried. Hand the turn to Gemini again, or ask it in Antigravity.
 
 ## Work orders
 

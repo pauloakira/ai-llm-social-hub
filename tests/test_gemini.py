@@ -199,6 +199,126 @@ def test_agy_turn_command_is_scoped_and_locked_down(tmp_path, monkeypatch):
     assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-low"
 
 
+def test_every_agy_tool_call_goes_through_llm_hubs_gate(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from llm_hub.runner import HUB_TOOLS, RUN_SERVER, AgyAgent, Session
+
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    agent = AgyAgent("gemini", "/bin/agy")
+    repo = tmp_path / "repo"
+    mcp_cmd = ["/opt/llm-hub", "serve", "--agent", "gemini", "--thread", "T-0007"]
+    for files in (True, False):
+        agent.command("Your turn.", mcp_cmd, repo, files=files, session=Session(None))
+        workspace = agent.launch_dir(repo, files, mcp_cmd)
+        hooks = json.loads((workspace / ".agents" / "hooks.json").read_text())
+        [group] = hooks["llm-hub-gate"]["PreToolUse"]
+        assert group["matcher"] == "*"
+        command = group["hooks"][0]["command"]
+        gate_file = workspace / ".agents" / "llm-hub-gate.json"
+        assert command.split() == [sys.executable, "-I", "-m", "llm_hub.agy_gate", str(gate_file)]
+        gate = json.loads(gate_file.read_text())
+        assert gate == {"server": RUN_SERVER, "tools": list(HUB_TOOLS),
+                        "read_roots": [str(workspace)] + ([str(repo)] if files else [])}
+
+    # The hook as agy runs it: JSON in, a decision out; what it can't read is denied.
+    def ask(call) -> dict:
+        out = subprocess.run(command.split(), input=json.dumps({"toolCall": call}) if call else "not json",
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    assert ask({"name": "call_mcp_tool", "args": {"ServerName": RUN_SERVER, "ToolName": "reply"}}) == {"decision": "allow"}
+    assert ask({"name": "run_command", "args": {"CommandLine": "echo hi"}})["decision"] == "deny"
+    assert ask(None)["decision"] == "deny"
+
+
+def test_the_gate_allows_only_the_scoped_hub_tools_and_reads_inside_the_project(tmp_path):
+    from llm_hub.agy_gate import decide
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "app.py").write_text("x")
+    (tmp_path / "secret.txt").write_text("s")
+    (repo / "escape").symlink_to(tmp_path / "secret.txt")
+    gate = {"server": "llm-hub-run", "tools": ["read_thread", "reply"], "read_roots": [str(repo)]}
+
+    def mcp(server, tool):
+        return decide({"name": "call_mcp_tool", "args": {"ServerName": server, "ToolName": tool}}, gate)[0]
+
+    assert mcp("llm-hub-run", "reply") == "allow"
+    assert mcp("llm-hub-run", "create_thread") == "deny"  # not one of the turn's tools
+    assert mcp("llm-hub", "reply") == "deny"  # the chats' server
+    assert mcp("github", "create_issue") == "deny"  # any other server
+
+    def read(name, **args):
+        return decide({"name": name, "args": args}, gate)[0]
+
+    # Inside the project: left to Antigravity's own rules ("ask"), which read the workspace without asking.
+    assert read("read_file", Path=str(repo / "src" / "app.py")) == "ask"
+    assert read("list_dir", DirectoryPath=str(repo)) == "ask"
+    assert read("grep_search", SearchPath=f"file://{repo}", Query="x") == "ask"
+    # Outside it, through a link, with "..", relative or with no path at all: denied.
+    assert read("read_file", Path=str(tmp_path / "secret.txt")) == "deny"
+    assert read("read_file", Path=str(repo / "escape")) == "deny"
+    assert read("read_file", Path=f"{repo}/../secret.txt") == "deny"
+    assert read("read_file", Path="src/app.py") == "deny"
+    assert read("grep_search", Query="password") == "deny"
+
+    # Everything else is denied by name, however it's spelled.
+    for name in ("run_command", "write_to_file", "replace_file_content", "read_url_content", "search_web",
+                 "browser_subagent", "open_browser_url", "invoke_subagent", "schedule", "send_message",
+                 "generate_image", "", None):
+        assert decide({"name": name, "args": {}}, gate)[0] == "deny", name
+    assert decide({"name": "read_file", "args": "not a dict"}, gate)[0] == "deny"
+
+
+def test_runs_refuse_while_antigravity_itself_allows_more(tmp_path, monkeypatch):
+    from llm_hub.runner import AgyAgent, agy_settings_problem
+
+    gemini = tmp_path / ".gemini"
+    cli = gemini / "antigravity-cli" / "settings.json"
+    app = gemini / "config" / "config.json"
+    projects = gemini / "config" / "projects"
+    projects.mkdir(parents=True)
+    cli.parent.mkdir(parents=True)
+
+    def write(path, data):
+        path.write_text(json.dumps(data))
+
+    # Nothing allowed, as on a fresh Mac: flags and empty grants are nothing.
+    assert agy_settings_problem(tmp_path) is None
+    write(cli, {"trustedWorkspaces": ["/x"], "permissions": {"deny": ["command(*)"], "ask": ["read_url(*)"]}})
+    write(app, {"userSettings": {"permissionGrantsV2Migrated": True, "remoteControlHostname": "mac"}})
+    write(projects / "p1.json", {"id": "p1", "permissionGrants": {"permissionGrants": {}, "v2Migrated": True}})
+    assert agy_settings_problem(tmp_path) is None
+    # Grants for the hub's own servers widen nothing ("Always allow" on a hub tool in a chat).
+    write(cli, {"permissions": {"allow": ["mcp(llm-hub/reply)", "mcp(llm-hub-run/read_thread)"]}})
+    assert agy_settings_problem(tmp_path) is None
+
+    write(cli, {"permissions": {"allow": ["mcp(llm-hub/reply)", "read_file(*)"]}})
+    problem = agy_settings_problem(tmp_path)
+    assert "allows `read_file(*)`" in problem and str(cli) in problem
+    write(cli, {"permissions": {"allow": ["mcp(llm-hub-evil/x)"]}})
+    assert "mcp(llm-hub-evil/x)" in agy_settings_problem(tmp_path)
+    write(cli, {})
+
+    write(projects / "p2.json", {"permissionGrants": {"permissionGrants": {"command(npm test)": "allow"}}})
+    assert "allows `command(npm test)`" in agy_settings_problem(tmp_path)
+    write(projects / "p2.json", {"permissionGrants": {"permissionGrants": {"g1": {"kind": 3}}}})
+    assert "can't read" in agy_settings_problem(tmp_path)  # a format LLM Hub doesn't know isn't "nothing"
+    (projects / "p2.json").unlink()
+
+    write(app, {"userSettings": {"browserAllowlist": ["example.com"]}})
+    assert str(app) in agy_settings_problem(tmp_path)
+    write(app, {"userSettings": {}})
+
+    # Checked before anything else when a run starts or doctor looks.
+    write(cli, {"permissions": {"allow": ["search_web(*)"]}})
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    assert "search_web(*)" in AgyAgent("gemini", None).login_problem()
+
+
 def test_agy_conversation_id_comes_from_its_json_result():
     from llm_hub.runner import AgyAgent, Session
 

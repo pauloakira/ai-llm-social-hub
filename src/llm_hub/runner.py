@@ -7,9 +7,10 @@ and, optionally, read-only access to the hub's project folder and nothing else o
 left to its default rule (the working directory only; anything else is denied unattended), and Codex runs under a
 permissions profile that can read only the project and system files. Antigravity can't be told to load only some MCP
 servers, so `agy` gets the thread-scoped server under its own name in a workspace of its own (the project is added to
-it), runs in its plain mode, where anything outside the workspace needs an approval nobody can give, and gets session
-settings that allow only that server's tools and deny the hub server registered for chats, writes, commands and the
-web. None gets the user's other MCP servers' tools or environment variables beyond what it needs to start and sign in. It runs until an agent hands the turn
+it), runs in its plain mode, and gets session settings that allow only that server's tools and deny the hub server
+registered for chats, writes, commands and the web. Because those settings merge with the user's own, a hook
+(`agy_gate`) decides every tool call first and denies all but that server's tools and reads inside the project, and
+a run refuses to start while the user's Antigravity settings allow more. None gets the user's other MCP servers' tools or environment variables beyond what it needs to start and sign in. It runs until an agent hands the turn
 to the human or closes the thread, the turn budget runs out, an agent fails to post twice in a row, or someone stops
 the run.
 
@@ -30,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -335,6 +337,69 @@ def agy_runs_dir() -> Path:
     return Path(os.environ.get("LLM_HUB_HOME", "~/.llm-hub")).expanduser() / "agy-runs"
 
 
+# A grant for the hub's own servers widens nothing: a run denies the chats' `llm-hub` and allows `llm-hub-run` anyway.
+HARMLESS_GRANT = re.compile(r"^mcp\(llm-hub(-run)?/[^()]*\)$")
+GRANT_RULE = re.compile(r"^[a-z_]+\(.*\)$")
+
+
+def _grant_rules(container) -> list[str]:
+    """The grants in a permission-grants container: rule strings found as keys or values, nested. Flags (booleans)
+    and empty containers are nothing. Anything else that isn't a readable rule counts as "" (an unknown grant), so
+    a format LLM Hub doesn't know never reads as "nothing allowed"."""
+    if isinstance(container, bool) or container is None or container in ("", [], {}):
+        return []
+    if isinstance(container, str):
+        return [container] if GRANT_RULE.match(container) else [""]
+    if isinstance(container, list):
+        return [rule for item in container for rule in _grant_rules(item)]
+    if isinstance(container, dict):
+        rules: list[str] = []
+        for key, value in container.items():
+            if isinstance(key, str) and GRANT_RULE.match(key):
+                rules.append(key)  # {"command(ls)": "allow"}: the key is the rule
+            else:
+                rules += _grant_rules(value)
+        return rules
+    return [""]
+
+
+def agy_settings_problem(home: Path | None = None) -> str | None:
+    """Why Gemini runs must not start: Antigravity's own settings allow something beyond the hub's tools. A run's
+    hook denies such tools anyway; this keeps the limits from resting on the hook alone. None when nothing is allowed
+    (or the settings can't be read: Antigravity then has none of its own)."""
+    gemini = (home or Path.home()) / ".gemini"
+    found: list[tuple[str, Path]] = []
+
+    def load(path: Path):
+        try:
+            return json.loads(path.read_text() or "{}")
+        except (OSError, ValueError):
+            return {}
+
+    cli = gemini / "antigravity-cli" / "settings.json"
+    permissions = load(cli).get("permissions") if isinstance(load(cli), dict) else None
+    if isinstance(permissions, dict):
+        allow = permissions.get("allow") or []
+        found += [(rule if isinstance(rule, str) else "", cli) for rule in (allow if isinstance(allow, list) else [allow])]
+    app = gemini / "config" / "config.json"
+    user = load(app).get("userSettings") if isinstance(load(app), dict) else None
+    if isinstance(user, dict):
+        for key, value in user.items():
+            if ("grant" in key.lower() or "allow" in key.lower()) and not isinstance(value, bool):
+                found += [(rule, app) for rule in _grant_rules(value)]
+    for project in sorted((gemini / "config" / "projects").glob("*.json")):
+        data = load(project)
+        if isinstance(data, dict):
+            found += [(rule, project) for rule in _grant_rules(data.get("permissionGrants"))]
+    for rule, where in found:
+        if not HARMLESS_GRANT.match(rule):
+            what = f"allows `{rule}`" if rule else "has a permission grant LLM Hub can't read"
+            return (f"Gemini can't take turns on its own while Antigravity {what} ({where}). Runs need Antigravity's "
+                    "own settings to allow nothing beyond the hub's tools. Remove it in Antigravity's settings "
+                    "(Permission Grants) or from that file, then start again.")
+    return None
+
+
 class AgyAgent(Agent):
     """Gemini through Antigravity's CLI. Antigravity loads every MCP server in the user's global config and offers
     no flag to load only some, so a turn:
@@ -346,6 +411,11 @@ class AgyAgent(Agent):
     - allows the scoped server's tools and denies the chats' `llm-hub` server, file writes, commands and the web;
       every other MCP server's tools need an approval and are refused the same way;
     - runs with an embedded language server (--no-server), so stopping the turn stops all of it.
+    Those settings merge with the user's own Antigravity settings, so a rule the user added (or an "Always allow"
+    clicked in Antigravity) would widen them. Two things close that:
+    - the folder's `.agents/hooks.json` makes `llm_hub.agy_gate` decide every tool call first; its deny beats any allow
+      rule and other hooks' allows, and it allows only the scoped server's tools and reads inside the run's folders;
+    - a run refuses to start while the user's settings allow anything beyond the hub's tools (agy_settings_problem).
     The settings apply to the session only and are never saved. The user's model choice applies, or
     LLM_HUB_GEMINI_MODEL."""
 
@@ -372,10 +442,17 @@ class AgyAgent(Agent):
     def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
                 session: Session | None = None) -> list[str]:
         workspace = self.launch_dir(repo, files, mcp_cmd)
-        config = workspace / ".agents" / "mcp_config.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"mcpServers": {RUN_SERVER: {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}},
-                                     indent=2))
+        agents = workspace / ".agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "mcp_config.json").write_text(
+            json.dumps({"mcpServers": {RUN_SERVER: {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}, indent=2))
+        gate = agents / "llm-hub-gate.json"
+        gate.write_text(json.dumps({"server": RUN_SERVER, "tools": list(HUB_TOOLS),
+                                    "read_roots": [str(workspace)] + ([str(repo)] if files else [])}, indent=2))
+        hook = [{"type": "command", "command": shlex.join([sys.executable, "-I", "-m", "llm_hub.agy_gate", str(gate)]),
+                 "timeout": 30}]
+        (agents / "hooks.json").write_text(
+            json.dumps({"llm-hub-gate": {"PreToolUse": [{"matcher": "*", "hooks": hook}]}}, indent=2))
         cmd = [self.exe, "-p", prompt, "--no-server", "--output-format", "json",
                "--settings", json.dumps(self.settings())]
         if files:
@@ -397,6 +474,8 @@ class AgyAgent(Agent):
         raise NotImplementedError("Antigravity's saved conversations aren't summarized yet.")
 
     def login_problem(self) -> str | None:
+        if problem := agy_settings_problem():
+            return problem
         if not self.exe:
             return ("Antigravity's command-line tool (agy) isn't installed. Install it from Antigravity, then run "
                     "`agy login` in Terminal.")
