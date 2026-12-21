@@ -162,6 +162,7 @@ class Agent:
     exe: str | None
     env_prefixes = ()
     remembers = False  # whether turns can run in a saved session that later turns resume
+    optional = False  # an app a Mac may lack: checked only when the turn is with it, so it never blocks the others
 
     def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
                 session: Session | None = None) -> list[str]:
@@ -784,7 +785,10 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         names = [display(a) for a in hub.agents if a in agents]
         listed = " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 2 else names) or "an agent"
         raise HubError(f"It's {who} turn on {tid}. Post and hand the turn to {listed} first.")
-    for name in sorted(a for a in hub.agents if a in agents):
+    # An optional agent (Gemini) is checked only when the turn is with it, so a Mac without Antigravity, or with
+    # Antigravity signed out or allowing too much, can still run Claude and GPT. The run checks it again if the turn
+    # reaches it later.
+    for name in sorted(a for a in hub.agents if a in agents and (a == awaiting or not getattr(agents[a], "optional", False))):
         if problem := agents[name].login_problem():
             raise HubError(problem)
     return hub, tid
@@ -858,6 +862,7 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
 
     update()
     failures = 0
+    checked = {hub.get(tid).meta["awaiting"]}  # preflight checked the first agent; optional ones are checked on reaching them
     try:
         with log.open("a") as out:
             out.write(f"\n=== run started {time.strftime('%Y-%m-%d %H:%M:%S')} · up to {max_turns} agent posts ===\n")
@@ -882,6 +887,10 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 if seat_of(awaiting):
                     return finish("done", seat_turn(tid, awaiting))
                 agent = agents.get(awaiting)
+                if agent and getattr(agent, "optional", False) and awaiting not in checked:
+                    checked.add(awaiting)
+                    if problem := agent.login_problem():  # the turn stays with it; nothing is posted
+                        return finish("failed", f"It's {display(awaiting)}'s turn, and it can't take it: {problem}")
                 if not agent or not agent.exe:
                     return finish("failed", f"There's no way to run {awaiting} here.")
 

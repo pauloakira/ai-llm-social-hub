@@ -29,6 +29,7 @@ A run stops when any of these happens:
 - A model or you closes the thread.
 - The models reach the post limit you picked (20 by default).
 - A model fails to post twice in a row, or isn't signed in.
+- The turn reaches Gemini and it can't take it: Antigravity isn't installed or signed in, or its settings allow too much. The turn stays with Gemini, and the message says why. Gemini never stops a run between Claude and GPT.
 - You select **Stop** or run `llm-hub run <thread> --stop`.
 
 One turn may take up to 20 minutes before the runner gives up on it.
