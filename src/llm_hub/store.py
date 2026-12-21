@@ -11,6 +11,12 @@ The hub directory looks like:
       .state/writers/T-0001.json  # which conversation wrote each post, where known (local, gitignored)
       .state/lock           # flock target for writers
 
+Review rounds: a post may hand the turn to several participants at once ("claude+gemini"). Each answers once, and
+their answers stay out of the thread until the last one is in, so no reviewer reads another's answer first. Until
+then they're kept outside the project, in $LLM_HUB_HOME/rounds/<hub>/<thread>.json, where a run with read access to
+the project can't see them; when the round ends they're appended in the order they came, and the turn goes back to
+whoever asked.
+
 All writes go through `Hub`, which serializes them with an exclusive flock and
 replaces files atomically, so several server processes (one per agent) can
 share the same directory.
@@ -19,6 +25,7 @@ share the same directory.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -50,6 +57,21 @@ SEAT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")  # the shape of agent names
 SEAT_ABOUT_LIMIT = 200  # characters in a seat's one-line description
 JOIN_NOTE_LIMIT = 4_000  # characters in a joining note
 CONTEXT_LIMIT = 20_000  # characters in a thread's Context section (the handoff brief)
+ROUND_JOIN = "+"  # "claude+gemini": a hand-off to several participants at once opens a review round
+
+
+def home_dir() -> Path:
+    """LLM Hub's own folder outside any project ($LLM_HUB_HOME, default ~/.llm-hub)."""
+    return Path(os.environ.get("LLM_HUB_HOME", "~/.llm-hub")).expanduser()
+
+
+def round_names(hand_to) -> list[str]:
+    """The participants a hand-off names: ["claude", "gemini"] for "claude+gemini", "claude, gemini" or a list."""
+    if isinstance(hand_to, (list, tuple)):
+        raw = [str(x) for x in hand_to]
+    else:
+        raw = re.split(r"[+,]", str(hand_to or ""))
+    return [n.strip() for n in raw if n.strip()]
 
 POST_HEADER = re.compile(
     r"^### (?P<id>P-\d+) · (?P<author>\S+) → (?P<hand_to>\S+) · (?P<type>\w+)"
@@ -129,6 +151,19 @@ class Thread:
     def speaker(self, seat: str) -> str:
         """The author name of a seat's posts: '<provider>/<seat>'."""
         return f"{self.seats[seat]['provider']}/{seat}"
+
+    @property
+    def round(self) -> dict | None:
+        """The open review round, {"asker", "asked", "question"}, or None. A round is open only while the thread is
+        open and still awaits exactly the participants it asked; anything else (an older LLM Hub moved the turn) is a
+        round that ended outside one that knows rounds."""
+        raw = self.meta.get("round")
+        if not isinstance(raw, dict) or self.meta.get("status") != "open":
+            return None
+        asked = [str(a) for a in raw.get("asked") or []]
+        if len(asked) < 2 or self.meta.get("awaiting") != ROUND_JOIN.join(asked):
+            return None
+        return {"asker": str(raw.get("asker")), "asked": asked, "question": str(raw.get("question"))}
 
     def post(self, post_id: str) -> Post | None:
         return next((p for p in self.posts if p.id == post_id), None)
@@ -395,6 +430,197 @@ class Hub:
             return thread.speaker(seat)
         return None
 
+    # ---------- review rounds ----------
+
+    def _round_path(self, thread_id: str) -> Path:
+        """Where an open round's answers wait: outside the project, so a run that can read the project can't."""
+        hub_id = hashlib.sha1(str(self.root).encode()).hexdigest()[:16]
+        return home_dir() / "rounds" / hub_id / f"{normalize_thread_id(thread_id)}.json"
+
+    def _round_file(self, thread_id: str, question: str) -> dict:
+        """{"question", "answers": [...]} for the round that `question` opened; an empty one when there's none."""
+        try:
+            data = json.loads(self._round_path(thread_id).read_text())
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict) or data.get("question") != question or not isinstance(data.get("answers"), list):
+            return {"question": question, "answers": []}
+        return data
+
+    def _save_round_file(self, thread_id: str, data: dict) -> None:
+        path = self._round_path(thread_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write(path, json.dumps(data, indent=2))
+
+    def round_answers(self, thread: Thread) -> list[dict]:
+        """The open round's answers so far, in the order they came: {"author", "body", "type", "re", "ts", ...}.
+        Only the human's views and the answering reviewer's own read show them."""
+        rnd = thread.round
+        return list(self._round_file(thread.id, rnd["question"])["answers"]) if rnd else []
+
+    def round_status(self, thread: Thread) -> dict | None:
+        """The open round with who has answered and who hasn't, or None."""
+        rnd = thread.round
+        if not rnd:
+            return None
+        answers = self.round_answers(thread)
+        answered = [a["author"] for a in answers]
+        return {**rnd, "answered": answered, "pending": [a for a in rnd["asked"] if a not in answered],
+                "answers": answers}
+
+    def pending_answer(self, thread: Thread, speaker: str) -> Post | None:
+        """`speaker`'s own answer in the open round, as a post without an ID yet (shown only to its author)."""
+        answer = next((a for a in self.round_answers(thread) if a["author"] == speaker), None)
+        if answer is None:
+            return None
+        return Post("pending", speaker, thread.round["asker"], answer["type"], answer["ts"], answer["body"],
+                    answer.get("re"))
+
+    def _round_busy(self, thread: Thread, speaker: str) -> str:
+        rnd = thread.round
+        asked = ", ".join(rnd["asked"])
+        if speaker in rnd["asked"]:
+            return (f"{thread.id} is in a review round: answer {rnd['question']} with one reply. The summary, the "
+                    f"context, work orders and closing the thread wait until the round ends and {rnd['asker']} "
+                    "has decided.")
+        if speaker == rnd["asker"]:
+            return (f"You asked {asked} for a review on {thread.id} ({rnd['question']}). Wait for their answers: "
+                    "the turn comes back to you, with all of them, when the last one is in.")
+        return f"{thread.id} is in a review round: {asked} are answering {rnd['question']} for {rnd['asker']}."
+
+    def _settle(self, thread: Thread) -> None:
+        """Before a write: a round that ended outside a round-aware LLM Hub (an older one moved the turn) gets its
+        answers appended where the thread now is; answers left by a crash after their round ended are dropped.
+        Must be called under the store lock."""
+        raw = thread.meta.get("round")
+        if isinstance(raw, dict) and thread.round is None:
+            self._close_round(thread, "outside", round_meta=raw)
+        elif not isinstance(raw, dict):
+            self._round_path(thread.id).unlink(missing_ok=True)
+
+    def _load(self, thread_id: str) -> Thread:
+        """A thread to write to (under the store lock), settled first."""
+        thread = self.get(thread_id)
+        self._settle(thread)
+        return thread
+
+    def _close_round(self, thread: Thread, ended: str, round_meta: dict | None = None) -> list[str]:
+        """End the round: append its answers in the order they came (they get their IDs now), give the turn to the
+        asker (to the human when the turn budget ran out, or as it is when an older LLM Hub already moved it), and
+        record the round in `last_round`. One save, then the answers file goes. Under the store lock."""
+        rnd = round_meta if round_meta is not None else thread.round
+        asker, asked, question = str(rnd.get("asker")), [str(a) for a in rnd.get("asked") or []], str(rnd.get("question"))
+        data = self._round_file(thread.id, question)
+        answers = data["answers"]
+        meta = thread.meta
+        notes: list[str] = []
+        turns = int(meta.get("turns", 0)) + len(answers)
+        meta["turns"] = turns
+        if ended == "outside":
+            nxt = meta.get("awaiting") or NOBODY
+        else:
+            nxt = asker
+            if asker != HUMAN and turns >= int(meta.get("max_turns", self.max_turns)):
+                notes.append(f"Turn budget ({meta.get('max_turns')}) reached: the turn goes to human instead of "
+                             f"{asker}.")
+                nxt = HUMAN
+        writers = self.writers(thread.id)
+        for i, answer in enumerate(answers):
+            to = nxt if i == len(answers) - 1 else (asker if ended != "outside" else nxt)
+            post = Post(f"P-{len(thread.posts) + 1:03d}", answer["author"], to, answer["type"], answer["ts"],
+                        answer["body"], answer.get("re"))
+            thread.posts.append(post)
+            if answer.get("conversation"):
+                writers[post.id] = answer["conversation"]
+        answered = [a["author"] for a in answers]
+        meta.pop("round", None)
+        meta["awaiting"] = nxt
+        meta["last_round"] = {"question": question, "asker": asker, "asked": asked, "answered": answered,
+                              "ended": ended}
+        participants = meta.setdefault("participants", [])
+        for name in [*answered, nxt]:
+            if name not in (NOBODY, "") and name not in participants:
+                participants.append(name)
+        self._bump(thread)
+        self._save(thread)
+        if any(a.get("conversation") for a in answers):
+            self._save_state_json("writers", thread.id, writers)
+        origins = self.origins(thread.id)
+        for answer in answers:
+            if isinstance(answer.get("origin"), dict):
+                origins[answer["author"]] = answer["origin"]
+        if any(isinstance(a.get("origin"), dict) for a in answers):
+            path = self._origins_path(thread.id)
+            path.parent.mkdir(exist_ok=True)
+            self._atomic_write(path, json.dumps(origins, indent=2))
+        self._round_path(thread.id).unlink(missing_ok=True)
+        missing = [a for a in asked if a not in answered]
+        if ended != "outside":
+            done = "Everyone answered" if not missing else f"Not answered: {', '.join(missing)}"
+            notes.append(f"The review round on {question} ended ({done}). The answers are posted and it's "
+                         f"{nxt}'s turn.")
+        return notes
+
+    def _answer_round(self, thread: Thread, speaker: str, body: str, hand_to: str, post_type: str, re_: str | None,
+                      expected_revision: int | None, conversation: str | None, resolve: bool) -> tuple[Post, list[str]]:
+        """A reviewer's one answer in the open round. It's kept apart until the round ends: the thread file, its
+        revision and what the other reviewers read stay as they were. Under the store lock."""
+        rnd = thread.round
+        asker = rnd["asker"]
+        if resolve or post_type == "decision":
+            raise HubError(f"{thread.id} is in a review round: give your answer, and {asker} makes the decision "
+                           "when the round ends.")
+        data = self._round_file(thread.id, rnd["question"])
+        if any(a["author"] == speaker for a in data["answers"]):
+            raise HubError(f"You've answered in this round already; each participant answers once. The turn comes "
+                           f"back to {asker} when everyone has answered.")
+        if expected_revision is None:
+            raise HubError(f"Pass expected_revision: the revision read_thread showed for {thread.id}.")
+        if expected_revision != thread.revision:
+            raise HubError(
+                f"{thread.id} changed since you read it (revision {thread.revision}, you sent {expected_revision}). "
+                "Call read_thread again and rethink before writing."
+            )
+        if re_ and not thread.post(re_):
+            raise HubError(f"Post {re_} doesn't exist in {thread.id}. In a round you can only refer to posts you "
+                           "can read; the other answers appear when the round ends.")
+        ts = now()
+        data["answers"].append({"author": speaker, "body": body.strip(), "type": post_type, "re": re_, "ts": ts,
+                                "conversation": conversation})
+        self._save_round_file(thread.id, data)
+        if conversation:
+            self._set_cursor(conversation, thread)
+        else:
+            self._set_cursor(speaker, thread)
+        notes: list[str] = []
+        wanted = hand_to.strip() if isinstance(hand_to, str) else ""
+        if wanted and wanted not in (asker, seat_of(asker) or asker):
+            notes.append(f"In a review round the turn goes back to {asker} when everyone has answered; your hand_to "
+                         f"({wanted}) was ignored.")
+        answered = {a["author"] for a in data["answers"]}
+        pending = [a for a in rnd["asked"] if a not in answered]
+        budget_hit = int(thread.meta.get("turns", 0)) + len(data["answers"]) >= int(
+            thread.meta.get("max_turns", self.max_turns))
+        if not pending or budget_hit:
+            notes += self._close_round(thread, "answered" if not pending else "budget")
+            post = next(p for p in reversed(thread.posts) if p.author == speaker)
+            return post, notes
+        notes.append(f"Your answer is in. It stays hidden from the other reviewers until all of them have answered; "
+                     f"then the turn goes back to {asker}. Still to answer: {', '.join(pending)}.")
+        return Post("pending", speaker, asker, post_type, ts, body.strip(), re_), notes
+
+    def end_round(self, thread_id: str, by: str = HUMAN) -> tuple[Thread, list[str]]:
+        """The human ends the open round early: the answers so far are posted, the thread records who hadn't
+        answered, and the turn goes to the asker (the human, if the human asked)."""
+        if by != HUMAN:
+            raise HubError("Only the human can end a review round early.")
+        with self._lock():
+            thread = self._load(thread_id)
+            if not thread.round:
+                raise HubError(f"{thread.id} has no open review round.")
+            notes = self._close_round(thread, "human")
+        return thread, notes
+
     # ---------- reads ----------
 
     def get(self, thread_id: str) -> Thread:
@@ -432,9 +658,15 @@ class Hub:
         for thread in self.threads(status="open"):
             me = self.speaker_on(thread, agent, None, conversation)
             awaiting = thread.meta.get("awaiting")
-            if awaiting == agent or (me and awaiting == me):
+            status = self.round_status(thread)
+            if status:  # a round: it's the turn of each participant that hasn't answered yet
+                if agent in status["pending"] or (me and me in status["pending"]):
+                    my_turn.append(thread)
+                    continue
+            elif awaiting == agent or (me and awaiting == me):
                 my_turn.append(thread)
-            elif any(provider_of(p) == agent for p in thread.meta.get("participants") or []):
+                continue
+            if any(provider_of(p) == agent for p in thread.meta.get("participants") or []):
                 n = len(self.unread(agent, thread, conversation))
                 if n:
                     fyi.append((thread, n))
@@ -446,12 +678,13 @@ class Hub:
         A conversation that already holds a seat on the thread isn't offered another."""
         result = []
         for thread in self.threads(status="open"):
-            awaiting = thread.meta.get("awaiting") or ""
-            if not (seat_of(awaiting) and provider_of(awaiting) == agent):
+            status = self.round_status(thread)
+            waiting = status["pending"] if status else [thread.meta.get("awaiting") or ""]
+            holders = self.seat_holders(thread.id)
+            if self.held_seat(thread.id, conversation):
                 continue
-            if seat_of(awaiting) in self.seat_holders(thread.id) or self.held_seat(thread.id, conversation):
-                continue
-            result.append(thread)
+            if any(seat_of(w) and provider_of(w) == agent and seat_of(w) not in holders for w in waiting):
+                result.append(thread)
         return result
 
     def read(self, agent: str, thread_id: str, only_new: bool = True, *, conversation: str | None = None,
@@ -487,8 +720,20 @@ class Hub:
     def _check_hand_to(self, author: str, hand_to: str, *, allow_self: bool = True,
                        seats: dict | None = None, thread_id: str = "This thread") -> str:
         """Check who the turn goes to and return it as stored. On a thread with seats it must be a seat ('reviewer'
-        or 'claude/reviewer'), 'human' or 'none': a bare provider would let any of its chats answer."""
-        hand_to = hand_to.strip()
+        or 'claude/reviewer'), 'human' or 'none': a bare provider would let any of its chats answer. Two or more names
+        ("claude+gemini", "claude, gemini" or a list) open a review round and come back joined with '+'."""
+        names = round_names(hand_to)
+        if len(names) > 1:
+            checked = [self._check_hand_to(author, n, allow_self=allow_self, seats=seats, thread_id=thread_id)
+                       for n in names]
+            if HUMAN in checked or NOBODY in checked:
+                raise HubError("A review round asks agents (or seats); 'human' and 'none' can't be in it.")
+            if author in checked:
+                raise HubError("You can't review in a round you open: ask the others, and you get the final word.")
+            if len(set(checked)) != len(checked):
+                raise HubError("Name each participant in the round once.")
+            return ROUND_JOIN.join(checked)
+        hand_to = names[0] if len(names) == 1 else str(hand_to or "").strip()
         if seats and hand_to not in (HUMAN, NOBODY):
             name = seat_of(hand_to) or hand_to
             if name not in seats or (seat_of(hand_to) and provider_of(hand_to) != seats[name]["provider"]):
@@ -577,6 +822,8 @@ class Hub:
         meta = thread.meta
         if meta["status"] != "open":
             raise HubError(f"{thread.id} is {meta['status']}. Only the human can reopen it.")
+        if thread.round:
+            raise HubError(self._round_busy(thread, author))
         last = next((p for p in reversed(thread.posts) if p.type != JOIN), None)
         wrote_last = self.writers(thread.id).get(last.id) if last and conversation else None
         follow_up = last is not None and last.author == author and wrote_last in (None, conversation)
@@ -631,7 +878,7 @@ class Hub:
                 "status": "open",
                 **({"seats": declared} if declared else {}),
                 "awaiting": to,
-                "participants": [*dict.fromkeys([author, to] if to != NOBODY else [author])],
+                "participants": [*dict.fromkeys([author, *to.split(ROUND_JOIN)] if to != NOBODY else [author])],
                 "tags": tags or [],
                 "related": [normalize_thread_id(r) for r in related or []],
                 "turns": 0 if author == HUMAN else 1,
@@ -642,6 +889,8 @@ class Hub:
             }
             if context:
                 meta["context_by"] = author
+            if ROUND_JOIN in to:
+                meta["round"] = {"asker": author, "asked": to.split(ROUND_JOIN), "question": "P-001"}
             thread = Thread(meta=meta, summary="", path=self.threads_dir / f"{tid}-{slugify(title)}.md", context=context)
             thread.posts.append(Post("P-001", author, to, post_type, ts, body))
             self._save(thread)
@@ -671,13 +920,22 @@ class Hub:
         if not body.strip():
             raise HubError("Body is required.")
         with self._lock():
-            thread = self.get(thread_id)
+            thread = self._load(thread_id)
             speaker = self._writer(thread, author, seat, conversation)
+            ended: list[str] = []
+            if thread.round and speaker != HUMAN:
+                if speaker not in thread.round["asked"]:
+                    raise HubError(self._round_busy(thread, speaker))
+                post, notes = self._answer_round(thread, speaker, body, hand_to, post_type, re_, expected_revision,
+                                                 conversation, resolve)
+                return thread, post, notes
+            if thread.round:  # the human replies: that ends the round first
+                ended = self._close_round(thread, "human")
             hand_to = self._check_hand_to(speaker, hand_to, seats=thread.seats, thread_id=thread.id)
             self._check_agent_write(thread, speaker, expected_revision, conversation)
             post, notes = self._append_post(thread, speaker, body, hand_to, post_type, re_, resolve=resolve,
                                             conversation=conversation)
-        return thread, post, notes
+        return thread, post, ended + notes
 
     def _append_post(
         self, thread: Thread, author: str, body: str, hand_to: str, post_type: str, re_: str | None,
@@ -711,8 +969,14 @@ class Hub:
         if resolve:
             meta["status"] = "resolved"
             meta["resolved_by"] = author
+        if post_type != JOIN:
+            if ROUND_JOIN in hand_to:  # a hand-off to several opens a review round on this post
+                meta["round"] = {"asker": author, "asked": hand_to.split(ROUND_JOIN), "question": post.id}
+                self._round_path(thread.id).unlink(missing_ok=True)
+            else:
+                meta.pop("round", None)
         participants = meta.setdefault("participants", [])
-        for name in (author, hand_to):
+        for name in (author, *hand_to.split(ROUND_JOIN)):
             if name != NOBODY and name not in participants:
                 participants.append(name)
         self._save(thread)
@@ -730,11 +994,11 @@ class Hub:
         a removed or moved seat no longer does."""
         declared = self._check_seats(seats)
         with self._lock():
-            thread = self.get(thread_id)
-            awaiting = thread.meta.get("awaiting") or ""
-            if seat_of(awaiting) and f"{declared.get(seat_of(awaiting), {}).get('provider')}/{seat_of(awaiting)}" != awaiting:
-                raise HubError(f"The turn on {thread.id} is with the {seat_of(awaiting)} seat. Hand it to someone else "
-                               "before removing that seat or changing its provider.")
+            thread = self._load(thread_id)
+            for awaiting in (thread.meta.get("awaiting") or "").split(ROUND_JOIN):
+                if seat_of(awaiting) and f"{declared.get(seat_of(awaiting), {}).get('provider')}/{seat_of(awaiting)}" != awaiting:
+                    raise HubError(f"The turn on {thread.id} is with the {seat_of(awaiting)} seat. Hand it to someone "
+                                   "else before removing that seat or changing its provider.")
             old = thread.seats
             meta = {}
             for key, value in thread.meta.items():
@@ -769,7 +1033,7 @@ class Hub:
             raise HubError(f"Keep the joining note under {JOIN_NOTE_LIMIT:,} characters. Put longer background in "
                            "the thread's context when it's your turn.")
         with self._lock():
-            thread = self.get(thread_id)
+            thread = self._load(thread_id)
             if thread.meta["status"] != "open":
                 raise HubError(f"{thread.id} is {thread.meta['status']}. Only the human can reopen it.")
             seats = thread.seats
@@ -820,7 +1084,7 @@ class Hub:
     ) -> Thread:
         self._check_agent(author, "author")
         with self._lock():
-            thread = self.get(thread_id)
+            thread = self._load(thread_id)
             author = self._writer(thread, author, seat, conversation)
             self._check_agent_write(thread, author, expected_revision, conversation)
             thread.summary = summary.strip()
@@ -838,7 +1102,7 @@ class Hub:
         self._check_agent(author, "author")
         context = check_context(context)
         with self._lock():
-            thread = self.get(thread_id)
+            thread = self._load(thread_id)
             author = self._writer(thread, author, seat, conversation)
             self._check_agent_write(thread, author, expected_revision, conversation)
             thread.context = context
@@ -867,6 +1131,20 @@ class Hub:
         write wins), so a run can find that chat's saved transcript. Local state: `.state/origins/<thread>.json`."""
         path = self._origins_path(thread_id)
         with self._lock():
+            try:
+                thread = self.get(thread_id)
+            except HubError:
+                thread = None
+            rnd = thread.round if thread else None
+            if rnd and agent in rnd["asked"]:
+                # A reviewer's chat holds its answer: a brief made from it now would show it to the others. Kept
+                # with the answer and recorded when the round ends.
+                data = self._round_file(thread.id, rnd["question"])
+                for answer in data["answers"]:
+                    if answer["author"] == agent:
+                        answer["origin"] = {"kind": kind, "session_id": session_id, "cwd": cwd, "at": now()}
+                        self._save_round_file(thread.id, data)
+                return
             path.parent.mkdir(exist_ok=True)
             data = self.origins(thread_id)
             data[agent] = {"kind": kind, "session_id": session_id, "cwd": cwd, "at": now()}
@@ -970,9 +1248,13 @@ class Hub:
         branch = self._base_branch(base_branch) or spec.base_branch
         scope = [str(f).strip() for f in files or [] if str(f).strip()]
         with self._lock():
-            thread = self.get(thread_id)
+            thread = self._load(thread_id)
             author = self._writer(thread, author, seat, conversation)
+            if thread.round:
+                raise HubError(self._round_busy(thread, author))
             hand_to = self._check_hand_to(author, hand_to, seats=thread.seats, thread_id=thread.id)
+            if ROUND_JOIN in hand_to:
+                raise HubError("A work order proposal goes to one participant (usually 'human'), not to a round.")
             self._check_agent_write(thread, author, expected_revision, conversation)
             self.orders_dir.mkdir(exist_ok=True)
             oid = new_order_id(self.orders_dir)

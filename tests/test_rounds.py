@@ -1,0 +1,241 @@
+"""Review rounds: a hand-off to several participants, each answering once, unseen by the others until all are in."""
+
+import json
+import re
+
+import pytest
+
+from llm_hub.store import POST_HEADER, Hub, HubError, parse_thread
+
+
+@pytest.fixture
+def hub(tmp_path):
+    return Hub.init(tmp_path / "repo" / "llm-hub")
+
+
+def open_round(hub, to="claude+gemini", asker="gpt"):
+    """A thread where `asker` has the turn, then its proposal handed to a round."""
+    t = hub.create_thread("human", "Cache plan", "Plan the cache.", asker, "question")
+    t, post, _ = hub.reply(asker, t.id, "Proposal: an LRU in front of the DB.", to, "proposal",
+                           expected_revision=t.revision)
+    return t, post
+
+
+def test_a_hand_off_to_several_opens_a_round(hub):
+    for to in ("claude+gemini", "claude, gemini", ["claude", "gemini"]):
+        t, post = open_round(hub, to)
+        assert post.hand_to == "claude+gemini" and t.meta["awaiting"] == "claude+gemini"
+        assert t.round == {"asker": "gpt", "asked": ["claude", "gemini"], "question": post.id}
+        assert {"claude", "gemini", "gpt"} <= set(t.meta["participants"]) and "claude+gemini" not in t.meta["participants"]
+    # The file keeps the old header shape: an older LLM Hub parses it.
+    text = hub.get(t.id).path.read_text()
+    assert POST_HEADER.match(f"### {post.id} · gpt → claude+gemini · proposal · {post.ts}")
+    assert parse_thread(text).posts[-1].hand_to == "claude+gemini"
+
+
+@pytest.mark.parametrize("to, message", [
+    ("claude+human", "'human' and 'none' can't be in it"),
+    ("claude+none", "'human' and 'none' can't be in it"),
+    ("claude+gpt", "can't review in a round you open"),
+    ("claude+claude", "each participant in the round once"),
+    ("claude+grok", "Unknown hand_to 'grok'"),
+])
+def test_who_can_be_in_a_round(hub, to, message):
+    with pytest.raises(HubError, match=message):
+        open_round(hub, to)
+
+
+def test_a_new_thread_can_open_a_round(hub):
+    t = hub.create_thread("human", "Review", "Please review.", "claude+gpt", "question")
+    assert t.round == {"asker": "human", "asked": ["claude", "gpt"], "question": "P-001"}
+    my_turn, _ = hub.inbox("claude")
+    assert t.id in [x.id for x in my_turn]
+
+
+def test_answers_stay_hidden_from_the_other_reviewers_until_the_last_is_in(hub):
+    t, question = open_round(hub)
+    revision, before = t.revision, t.path.read_text()
+    # Both read; claude answers.
+    _, seen = hub.read("claude", t.id)
+    hub.read("gemini", t.id)
+    t2, pending, notes = hub.reply("claude", t.id, "LRU is fine; watch the TTL. PINEAPPLE", "gpt", "critique",
+                                   expected_revision=revision)
+    assert pending.id == "pending" and "hidden from the other reviewers" in notes[-1] and "gemini" in notes[-1]
+    # Nothing of it in the thread file, its revision or its last change; nor in another reviewer's reads.
+    fresh = hub.get(t.id)
+    assert fresh.path.read_text() == before and fresh.revision == revision
+    _, new_for_gemini = hub.read("gemini", t.id)
+    assert new_for_gemini == []
+    _, everything = hub.read("gemini", t.id, only_new=False)
+    assert all("PINEAPPLE" not in p.body for p in everything)
+    assert hub.search("PINEAPPLE") == []
+    assert all(n == 0 for _, n in hub.inbox("gpt")[1])
+    # The answer is kept outside the project.
+    assert not any("PINEAPPLE" in f.read_text() for f in hub.root.rglob("*") if f.is_file())
+    # Its author sees it as its own pending answer; the human's views see the round.
+    assert hub.pending_answer(fresh, "claude").body.endswith("PINEAPPLE")
+    assert hub.pending_answer(fresh, "gemini") is None
+    status = hub.round_status(fresh)
+    assert status["answered"] == ["claude"] and status["pending"] == ["gemini"]
+    # It's still gemini's turn, not claude's.
+    assert [x.id for x in hub.inbox("gemini")[0]] == [t.id] and hub.inbox("claude")[0] == []
+
+
+def test_reviewers_answer_in_parallel_then_the_asker_gets_all_of_them(hub):
+    t, question = open_round(hub)
+    revision, turns = t.revision, t.meta["turns"]
+    hub.reply("gemini", t.id, "Use Redis instead.", "claude", "critique", expected_revision=revision)
+    t2, post, notes = hub.reply("claude", t.id, "LRU is fine.", "gpt", "answer", re_=question.id,
+                                expected_revision=revision)  # the same revision: parallel answers don't clash
+    assert [(p.author, p.hand_to) for p in t2.posts[-2:]] == [("gemini", "gpt"), ("claude", "gpt")]
+    assert post is t2.posts[-1] and post.re == question.id and post.id == "P-004"
+    assert t2.meta["awaiting"] == "gpt" and t2.round is None and "round" not in t2.meta
+    assert t2.meta["last_round"] == {"question": question.id, "asker": "gpt", "asked": ["claude", "gemini"],
+                                     "answered": ["gemini", "claude"], "ended": "answered"}
+    assert t2.meta["turns"] == turns + 2 and t2.revision == revision + 1
+    assert "Everyone answered" in notes[-1]
+    assert hub.round_status(t2) is None and not hub._round_path(t.id).exists()
+    # Now everyone reads everything; the asker has the final word.
+    _, new_for_claude = hub.read("claude", t.id)
+    assert [p.author for p in new_for_claude] == ["gemini", "claude"]  # its own answer too, now with its ID
+    hub.resolve("gpt", t.id, "LRU, with a TTL.", expected_revision=t2.revision)
+
+
+def test_what_a_reviewer_cant_do_inside_a_round(hub, tmp_path):
+    t, question = open_round(hub)
+    rev = t.revision
+    with pytest.raises(HubError, match="decision when the round ends"):
+        hub.resolve("claude", t.id, "Done.", expected_revision=rev)
+    with pytest.raises(HubError, match="decision when the round ends"):
+        hub.reply("claude", t.id, "I decide.", "gpt", "decision", expected_revision=rev)
+    with pytest.raises(HubError, match="changed since you read it"):
+        hub.reply("claude", t.id, "Stale.", "gpt", "answer", expected_revision=rev - 1)
+    with pytest.raises(HubError, match="Pass expected_revision"):
+        hub.reply("claude", t.id, "No revision.", "gpt", "answer")
+    for write in (lambda: hub.update_summary("claude", t.id, "- x", expected_revision=rev),
+                  lambda: hub.update_context(t.id, "ctx", "claude", expected_revision=rev)):
+        with pytest.raises(HubError, match="wait until the round ends"):
+            write()
+    _, _, notes = hub.reply("claude", t.id, "Fine.", "gemini", "answer", expected_revision=rev)
+    assert any("your hand_to (gemini) was ignored" in n for n in notes)  # no replying to another reviewer
+    with pytest.raises(HubError, match="answered in this round already"):
+        hub.reply("claude", t.id, "One more thing.", "gpt", "answer", expected_revision=rev)
+    with pytest.raises(HubError, match="refer to posts you can read"):
+        hub.reply("gemini", t.id, "Re claude.", "gpt", "answer", re_="P-009", expected_revision=rev)
+    # The asker waits, and nobody else gets in.
+    with pytest.raises(HubError, match="Wait for their answers"):
+        hub.reply("gpt", t.id, "Also consider X.", "claude+gemini", "note", expected_revision=rev)
+    with pytest.raises(HubError, match="Wait for their answers"):
+        hub.update_summary("gpt", t.id, "- x", expected_revision=rev)
+
+
+def test_the_budget_ends_a_round(hub):
+    t, question = open_round(hub)
+    hub.allow_turns(t.id, 1)  # one more agent post
+    t = hub.get(t.id)
+    _, post, notes = hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    t = hub.get(t.id)
+    assert t.meta["awaiting"] == "human" and post.hand_to == "human" and t.round is None
+    assert t.meta["last_round"]["ended"] == "budget" and t.meta["last_round"]["answered"] == ["gemini"]
+    assert any("Turn budget" in n for n in notes) and any("Not answered: claude" in n for n in notes)
+
+
+def test_the_human_can_end_a_round_early(hub):
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    with pytest.raises(HubError, match="Only the human"):
+        hub.end_round(t.id, by="gpt")
+    t, notes = hub.end_round(t.id)
+    assert t.meta["awaiting"] == "gpt" and [p.author for p in t.posts[-1:]] == ["claude"]
+    assert t.meta["last_round"]["ended"] == "human" and "Not answered: gemini" in notes[-1]
+    with pytest.raises(HubError, match="no open review round"):
+        hub.end_round(t.id)
+    # A round the human asked for comes back to the human.
+    t2 = hub.create_thread("human", "Review", "Please review.", "claude+gpt", "question")
+    assert hub.end_round(t2.id)[0].meta["awaiting"] == "human"
+
+
+def test_a_human_reply_during_a_round_ends_it_first(hub):
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    t, post, notes = hub.reply("human", t.id, "Let's hear gemini later.", "gpt", "note")
+    assert [p.author for p in t.posts[-2:]] == ["claude", "human"] and t.meta["awaiting"] == "gpt"
+    assert t.meta["last_round"]["ended"] == "human" and any("Not answered: gemini" in n for n in notes)
+
+
+def test_a_reviewers_chat_isnt_recorded_as_an_origin_until_the_round_ends(hub):
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    hub.record_origin(t.id, "claude", "claude-code", "sess-1", "/repo")
+    assert "claude" not in hub.origins(t.id)  # a brief from that chat would show its answer to gemini
+    hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    assert hub.origins(t.id)["claude"]["session_id"] == "sess-1"
+
+
+def test_rounds_with_seats(hub):
+    t = hub.create_thread("human", "Seated", "Review this.", "none", "question",
+                          seats={"web": {"provider": "claude", "about": "read the web app"},
+                                 "data": {"provider": "claude", "about": "read the pipeline"},
+                                 "lead": {"provider": "gpt", "about": "owns the plan"}})
+    t, _, _ = hub.reply("human", t.id, "Lead, propose.", "lead", "note")
+    hub.join_seat(t.id, "gpt", "lead", "I own it.", conversation="g1")
+    t = hub.get(t.id)
+    with pytest.raises(HubError, match="has seats"):
+        hub.reply("gpt", t.id, "Review.", "claude+gemini", "proposal", expected_revision=t.revision,
+                  conversation="g1")
+    t, q, _ = hub.reply("gpt", t.id, "Review.", "web+data", "proposal", expected_revision=t.revision,
+                        conversation="g1")
+    assert t.round["asked"] == ["claude/web", "claude/data"] and t.round["asker"] == "gpt/lead"
+    # Free seats in the round are offered; a chat that joins after the round opened can answer.
+    assert [x.id for x in hub.open_seats("claude", conversation="c1")] == [t.id]
+    hub.join_seat(t.id, "claude", "web", "Read the web app.", conversation="c1")
+    t = hub.get(t.id)
+    assert t.round is not None  # a joining note keeps the round open
+    hub.reply("claude", t.id, "Web: fine.", "lead", "answer", expected_revision=t.revision, conversation="c1")
+    # A chat that takes over a seat that has answered can't answer again.
+    hub.join_seat(t.id, "claude", "web", "I'm the new web chat.", conversation="c2")
+    t = hub.get(t.id)
+    with pytest.raises(HubError, match="answered in this round already"):
+        hub.reply("claude", t.id, "Web again.", "lead", "answer", expected_revision=t.revision, conversation="c2")
+    hub.join_seat(t.id, "claude", "data", "Read the pipeline.", conversation="c3")
+    t = hub.get(t.id)
+    t, post, _ = hub.reply("claude", t.id, "Data: fine.", "lead", "answer", expected_revision=t.revision,
+                           conversation="c3")
+    assert t.meta["awaiting"] == "gpt/lead" and hub.writers(t.id)[post.id] == "c3"
+    # A seat in an open round can't be removed.
+    t2, _, _ = hub.reply("gpt", t.id, "Again.", "web+data", "proposal", expected_revision=t.revision,
+                         conversation="g1")
+    with pytest.raises(HubError, match="with the data seat"):
+        hub.set_seats(t.id, {"web": {"provider": "claude", "about": "x"}, "lead": {"provider": "gpt", "about": "y"}})
+
+
+def test_a_round_an_older_llm_hub_moved_on_from_keeps_its_answers(hub):
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    # An older LLM Hub only knows `awaiting`: the human's post there hands the turn on and leaves `round` behind.
+    text = t.path.read_text().replace("awaiting: claude+gemini", "awaiting: gpt")
+    text += "### P-003 · human → gpt · note · 2026-12-21T10:00:00-03:00\n\nOver to gpt.\n"
+    t.path.write_text(text)
+    t = hub.get(t.id)
+    assert t.round is None and hub.round_status(t) is None
+    t, _, _ = hub.reply("human", t.id, "Hello again.", "gpt", "note")  # any write settles it
+    assert [p.author for p in t.posts[-3:]] == ["human", "claude", "human"]
+    assert t.meta["last_round"]["ended"] == "outside" and "round" not in t.meta
+
+
+def test_answers_left_by_a_crash_after_the_round_ended_are_dropped(hub):
+    t, question = open_round(hub)
+    hub.reply("claude", t.id, "Fine.", "gpt", "answer", expected_revision=t.revision)
+    saved = hub._round_path(t.id).read_text()
+    hub.reply("gemini", t.id, "Redis.", "gpt", "answer", expected_revision=t.revision)
+    hub._round_path(t.id).write_text(saved)  # as if the hub died between saving the thread and removing the file
+    t, _, _ = hub.reply("gpt", t.id, "Thanks.", "human", "note", expected_revision=hub.get(t.id).revision)
+    assert not hub._round_path(t.id).exists() and sum(p.body == "Fine." for p in t.posts) == 1
+
+
+def test_threads_without_rounds_are_unchanged(hub):
+    t = hub.create_thread("human", "Plain", "Q?", "claude", "question")
+    t, post, notes = hub.reply("claude", t.id, "A.", "gpt", "answer", expected_revision=t.revision)
+    assert "round" not in t.meta and "last_round" not in t.meta and post.hand_to == "gpt" and notes == []
+    assert not re.search(r"round", t.path.read_text())
+    assert json.loads(json.dumps(t.meta))["participants"] == ["human", "claude", "gpt"]
