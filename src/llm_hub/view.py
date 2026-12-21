@@ -11,13 +11,14 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from .store import HUMAN, NOBODY, Post, Thread
+from .store import HUMAN, NOBODY, Post, Thread, provider_of, seat_of
 
 AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", HUMAN: "deep_sky_blue1"}
 FALLBACK_STYLES = ["magenta", "yellow", "cyan", "orchid", "spring_green2"]
 
 
 def author_style(name: str) -> str:
+    name = provider_of(name)  # a seat takes its provider's colour
     if name in AUTHOR_STYLES:
         return AUTHOR_STYLES[name]
     if name == NOBODY:
@@ -26,7 +27,9 @@ def author_style(name: str) -> str:
 
 
 def _name(name: str) -> Text:
-    return Text(name, style=f"bold {author_style(name)}")
+    """'claude/backend' reads 'backend (claude)'."""
+    shown = f"{seat_of(name)} ({provider_of(name)})" if seat_of(name) else name
+    return Text(shown, style=f"bold {author_style(name)}")
 
 
 def _when(ts: str, now: datetime | None = None) -> str:
@@ -71,6 +74,8 @@ def render_header(thread: Thread, repo_url: str | None = None) -> Panel:
         "who",
         Text(", ").join(_name(p) for p in m.get("participants") or []),
     )
+    for name, seat in thread.seats.items():
+        grid.add_row("seat", Text.assemble(_name(thread.speaker(name)), (f"  {seat['about']}", "grey62")))
     if m.get("tags"):
         grid.add_row("tags", Text(" ".join(f"#{t}" for t in m["tags"]), style="cyan"))
     if m.get("related"):
@@ -116,7 +121,7 @@ def render_footer(thread: Thread) -> RenderableType:
     if m.get("awaiting") == HUMAN:
         return Text.assemble(
             ("◀ Your turn. ", "bold deep_sky_blue1"),
-            (f"llm-hub post {thread.id} --to <claude|gpt> -m \"...\"", "grey62"),
+            (f"llm-hub post {thread.id} --to <{'|'.join(thread.seats) or 'claude|gpt'}> -m \"...\"", "grey62"),
         )
     return Text.assemble("Waiting for ", _name(str(m.get("awaiting"))), ".")
 

@@ -15,8 +15,8 @@ from pathlib import Path
 from rich.console import Console
 
 from .runner import extend_path
-from .server import build_server, format_context, format_header, format_line, format_post
-from .store import HUMAN, POST_TYPES, Hub, HubError
+from .server import build_server, format_context, format_header, format_line, format_post, format_seats
+from .store import HUMAN, MAX_SEATS, POST_TYPES, Hub, HubError
 from .view import render_thread, render_thread_list
 
 CURRENT_FILE = Path(os.environ.get("LLM_HUB_HOME", "~/.llm-hub")).expanduser() / "current"
@@ -321,6 +321,8 @@ def _show_once(hub: Hub, args: argparse.Namespace, console: Console) -> Path | N
         posts = posts[-args.last :]
     if args.raw:
         print(format_header(thread))
+        if seats := format_seats(thread, hub.seat_holders(thread.id)):
+            print("\n" + seats)
         if context := format_context(thread):
             print("\n" + context)
         print("\n## Summary\n\n" + (thread.summary or "_No summary yet._"))
@@ -371,12 +373,54 @@ def _context(value: str | None) -> str | None:
         raise HubError(f"Can't read {path}: {exc}") from exc
 
 
+def _seat_args(values: list[str] | None) -> dict:
+    """--seat NAME=PROVIDER:WHAT IT KNOWS, e.g. --seat "backend=claude:has read the backend repo"."""
+    seats = {}
+    for value in values or []:
+        name, _, rest = value.partition("=")
+        provider, _, about = rest.partition(":")
+        if not name.strip() or not provider.strip():
+            raise HubError(f"--seat {value!r}: write it as NAME=PROVIDER:WHAT IT KNOWS, "
+                           "e.g. \"backend=claude:has read the backend repo\".")
+        seats[name.strip()] = {"provider": provider.strip(), "about": about.strip()}
+    return seats
+
+
+def _seats_text(hub: Hub, thread) -> str:
+    if not thread.seats:
+        return f"{thread.id} has no seats."
+    holders = hub.seat_holders(thread.id)
+    lines = [f"Seats on {thread.id}:"]
+    for name, seat in thread.seats.items():
+        held = holders.get(name)
+        state = f"taken in {held.get('post')}" if held else "no chat yet"
+        lines.append(f"- {name} ({seat['provider']}, {state}): {seat['about']}")
+    return "\n".join(lines)
+
+
 def cmd_new(args: argparse.Namespace) -> None:
     hub = Hub(resolve_root(args.root))
     tags = args.tags.split(",") if args.tags else []
     context = _context(args.context)
-    thread = hub.create_thread(HUMAN, args.title, _body(args), args.to, args.type, tags, context=context)
-    print(f"Created {thread.id} · {thread.title} → {args.to}")
+    thread = hub.create_thread(HUMAN, args.title, _body(args), args.to, args.type, tags, context=context,
+                               seats=_seat_args(args.seat))
+    print(f"Created {thread.id} · {thread.title} → {thread.meta['awaiting']}")
+    if thread.seats:
+        print(_seats_text(hub, thread))
+
+
+def cmd_seats(args: argparse.Namespace) -> None:
+    hub = Hub(resolve_root(args.root))
+    thread = hub.get(args.thread)
+    if args.add or args.remove or args.clear:
+        seats = {} if args.clear else dict(thread.seats)
+        for name in args.remove or []:
+            if name not in seats:
+                raise HubError(f"{thread.id} has no {name!r} seat.")
+            seats.pop(name)
+        seats.update(_seat_args(args.add))
+        thread = hub.set_seats(thread.id, seats)
+    print(_seats_text(hub, thread))
 
 
 def cmd_post(args: argparse.Namespace) -> None:
@@ -579,7 +623,9 @@ def main(argv: list[str] | None = None) -> None:
     body_help = "post body (default: stdin, or $EDITOR)"
     p = sub.add_parser("new", help="start a thread as the human")
     p.add_argument("title")
-    p.add_argument("--to", required=True)
+    p.add_argument("--to", required=True, help="who answers first: an agent, or a seat on a thread with seats")
+    p.add_argument("--seat", action="append", metavar="NAME=PROVIDER:ABOUT",
+                   help=f"a seat for one chat, e.g. \"backend=claude:has read the backend repo\" (up to {MAX_SEATS})")
     p.add_argument("--type", default="question", choices=POST_TYPES)
     p.add_argument("--tags")
     p.add_argument("-m", "--message", help=body_help)
@@ -587,9 +633,16 @@ def main(argv: list[str] | None = None) -> None:
                    help="background pinned above the summary: a file to read, or the text itself")
     p.set_defaults(func=cmd_new)
 
+    p = sub.add_parser("seats", help="show a thread's seats, or add and remove them")
+    p.add_argument("thread")
+    p.add_argument("--add", action="append", metavar="NAME=PROVIDER:ABOUT", help="add or change a seat")
+    p.add_argument("--remove", action="append", metavar="NAME", help="remove a seat")
+    p.add_argument("--clear", action="store_true", help="remove all seats")
+    p.set_defaults(func=cmd_seats)
+
     p = sub.add_parser("post", help="reply as the human (also reopens resolved threads)")
     p.add_argument("thread")
-    p.add_argument("--to", required=True, help="who goes next")
+    p.add_argument("--to", required=True, help="who goes next: an agent, or a seat on a thread with seats")
     p.add_argument("--type", default="note", choices=POST_TYPES)
     p.add_argument("--re")
     p.add_argument("-m", "--message", help=body_help)

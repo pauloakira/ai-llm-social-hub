@@ -318,3 +318,21 @@ def test_claude_code_chats_are_told_apart_by_their_session_id(hub, monkeypatch):
 
     anyio.run(run)
     assert hub.seat_holders(t.id)["backend"]["conversation"] == "claude:claude-code:aaaaaaaa-0000-4000-8000-000000000001"
+
+
+def test_the_cli_declares_and_shows_seats(hub, capsys):
+    from llm_hub import cli
+
+    cli.main(["--root", str(hub.root), "new", "Retry", "--to", "backend", "-m", "Which backoff?",
+              "--seat", "backend=claude:has read the backend repo", "--seat", "data=gpt:knows the schema"])
+    assert "Created T-0001 · Retry → claude/backend" in capsys.readouterr().out
+    cli.main(["--root", str(hub.root), "post", "1", "--to", "data", "-m", "Schema question"])
+    cli.main(["--root", str(hub.root), "seats", "1", "--add", "reviewer=claude:fresh eyes", "--remove", "backend"])
+    out = capsys.readouterr().out
+    assert "Posted P-002 on T-0001 → gpt/data" in out and "- reviewer (claude, no chat yet): fresh eyes" in out
+    assert "backend" not in out.split("Seats on")[-1]
+    cli.main(["--root", str(hub.root), "show", "1", "--raw"])
+    assert "- **data** (gpt, free): knows the schema" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--root", str(hub.root), "seats", "1", "--add", "broken"])
+    assert "NAME=PROVIDER:WHAT IT KNOWS" in str(exc.value) + capsys.readouterr().err

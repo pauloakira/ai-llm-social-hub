@@ -51,8 +51,15 @@ function markdown(text) {
 }
 
 function nameOf(agent) {
+  if (agent && agent.includes("/")) {  // a seat: "claude/backend" reads "backend (Claude)"
+    const [provider, seat] = agent.split("/", 2);
+    return `${seat} (${nameOf(provider)})`;
+  }
   return { claude: "Claude", gpt: "GPT", human: "You", none: "Nobody" }[agent] || agent.charAt(0).toUpperCase() + agent.slice(1);
 }
+
+// The provider behind an author or hand-off, for colours: "claude/backend" -> "claude".
+const providerOf = (who) => (who || "").split("/")[0];
 
 function waitingLabel(thread) {
   if (thread.status === "resolved") return "Closed";
@@ -431,10 +438,17 @@ function renderEmptyMain() {
     h("button", { class: "btn primary", onclick: openNewThread }, icon("plus"), "New thread")));
 }
 
+// Who the reply box can hand the turn to: the thread's seats if it has any, else the agents; then nobody.
+function handToOptions(thread) {
+  const seats = (thread.seats || []).map((seat) => seat.speaker);
+  return seats.length ? [...seats, "none"] : [...state.agents, "none"];
+}
+
 function defaultHandTo(thread) {
+  const options = handToOptions(thread);
   const lastAgent = [...thread.posts].reverse().find((p) => p.author !== "human");
-  const handTo = thread.awaiting && thread.awaiting !== "human" && thread.awaiting !== "none" ? thread.awaiting : null;
-  return handTo || (lastAgent && state.agents.includes(lastAgent.author) ? lastAgent.author : state.agents[0] || "none");
+  const handTo = thread.awaiting && options.includes(thread.awaiting) && thread.awaiting !== "none" ? thread.awaiting : null;
+  return handTo || (lastAgent && options.includes(lastAgent.author) ? lastAgent.author : options[0] || "none");
 }
 
 function draftFor(thread) {
@@ -457,7 +471,7 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   const scrollTop = oldScroll ? oldScroll.scrollTop : 0;
   const atBottom = oldScroll ? oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight < 40 : false;
 
-  const statusClass = thread.status !== "open" ? "ok" : thread.awaiting === "human" ? "warn" : thread.awaiting === "none" ? "" : thread.awaiting;
+  const statusClass = thread.status !== "open" ? "ok" : thread.awaiting === "human" ? "warn" : thread.awaiting === "none" ? "" : providerOf(thread.awaiting);
   const head = h("div", { class: "thread-head" },
     h("div", { class: "row" },
       h("button", { class: "btn ghost small back-to-list", "aria-label": "All threads", onclick: () => document.getElementById("body").classList.add("list-open") }, icon("back")),
@@ -483,6 +497,7 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
         thread.decision ? markdown(thread.decision) : h("div", { class: "md" }, "Reply below to reopen it."))));
   }
   body.push(renderContext(thread));
+  body.push(renderSeats(thread));
   body.push(renderChatContext(thread));
   if (thread.summary) {
     body.push(h("section", { class: "summary" }, h("h2", {}, `Summary${thread.summary_by ? ` · by ${nameOf(thread.summary_by)}` : ""}`), markdown(thread.summary)));
@@ -498,8 +513,10 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   for (const order of thread.orders || []) if (!placed.has(order.id)) body.push(renderOrder(order, thread));
   if (thread.status === "open" && thread.awaiting !== "human" && thread.awaiting !== "none") {
     const who = nameOf(thread.awaiting);
-    body.push(h("div", { class: "next-up" }, h("div", { class: `avatar ${thread.awaiting}` }, who.charAt(0)),
+    const seat = (thread.seats || []).find((s) => s.speaker === thread.awaiting);
+    body.push(h("div", { class: "next-up" }, h("div", { class: `avatar ${providerOf(thread.awaiting)}` }, who.charAt(0).toUpperCase()),
       isRunning(thread) ? `${who}'s turn. It's writing now.`
+        : seat ? `${who}'s turn. Tell the chat in that seat to “check the hub”${seat.held ? "" : " (no chat has taken it yet)"}.`
         : `${who}'s turn. Press “Let them continue”, or tell ${who} to “check the hub”.`));
   }
 
@@ -517,6 +534,92 @@ function renderThread({ keepScroll = false, keepComposer = false } = {}) {
   if (keepScroll && !atBottom) scroll.scrollTop = scrollTop;
   else if (thread.first_unread && thread.first_unread !== thread.posts[0].id) document.getElementById(`post-${thread.first_unread}`)?.scrollIntoView({ block: "start" });
   else scroll.scrollTop = scroll.scrollHeight;
+}
+
+// ---------- seats: places on a thread for several chats of the same app, which only you declare ----------
+
+const SEATS_HELP = "A seat is a place on this thread for one chat, such as two Claude Code chats that have read different code. Each says what its chat knows. A chat takes a seat with a short note on what it knows that the others don't; you hand the turn to a seat by name. Use them for questions and hand-offs between chats that know different things, one writer at a time; a seat that has read the whole thread isn't a fresh reviewer.";
+const MAX_SEATS = 4;
+
+function renderSeats(thread) {
+  const seats = thread.seats || [];
+  if (!seats.length) {
+    return thread.status === "open" ? h("div", { class: "context-empty" },
+      h("button", { class: "btn ghost small", title: SEATS_HELP, onclick: () => openSeats(thread) }, icon("plus"), "Add seats for several chats")) : null;
+  }
+  return h("section", { class: "seats" },
+    h("div", { class: "seats-head" }, h("span", { class: "title", title: SEATS_HELP }, "Seats"),
+      h("button", { class: "btn ghost small", onclick: () => openSeats(thread) }, "Edit")),
+    h("ul", {}, seats.map((seat) => h("li", {},
+      h("div", { class: `avatar ${seat.provider}` }, seat.name.charAt(0).toUpperCase()),
+      h("div", {},
+        h("b", {}, nameOf(seat.speaker)),
+        h("span", { class: "muted" }, ` · ${seat.held ? `taken ${when(seat.since)}${seat.joined_in ? ` (${seat.joined_in})` : ""}` : "no chat yet"}`),
+        h("div", { class: "small" }, seat.about))))));
+}
+
+// Rows to declare seats: a name, the app it's for, and one line on what its chat knows.
+function seatEditor(initial, onChange = () => {}) {
+  const providers = state.agents.filter((a) => a !== "human");
+  const list = h("div", { class: "seat-rows" });
+  const error = h("div", { class: "error-text", role: "alert" });
+  const add = h("button", { type: "button", class: "btn ghost small", onclick: () => { row({}); changed(); } }, icon("plus"), "Add a seat");
+  const rows = [];
+  function changed() {
+    add.disabled = rows.length >= MAX_SEATS;
+    add.title = add.disabled ? `A thread can have at most ${MAX_SEATS} seats.` : "";
+    onChange();
+  }
+  function row(seat) {
+    const name = h("input", { type: "text", value: seat.name || "", placeholder: "backend", "aria-label": "Seat name", oninput: changed });
+    const provider = h("select", { "aria-label": "App", onchange: changed },
+      providers.map((p) => h("option", { value: p, selected: p === (seat.provider || providers[0]) }, nameOf(p))));
+    const about = h("input", { type: "text", value: seat.about || "", placeholder: "has read the backend repo", "aria-label": "What this chat knows", maxlength: 200 });
+    const el = h("div", { class: "seat-row" }, name, provider, about,
+      h("button", { type: "button", class: "btn ghost small", "aria-label": "Remove this seat",
+        onclick: () => { rows.splice(rows.indexOf(entry), 1); el.remove(); changed(); } }, icon("x")));
+    const entry = { el, name, provider, about };
+    rows.push(entry);
+    list.append(el);
+  }
+  (initial || []).forEach(row);
+  changed();
+  return {
+    el: h("div", {}, list, add, error),
+    names: () => rows.map((r) => ({ name: r.name.value.trim().toLowerCase(), provider: r.provider.value })).filter((r) => r.name),
+    value() {
+      const seats = {};
+      for (const r of rows) {
+        const name = r.name.value.trim().toLowerCase();
+        if (!name && !r.about.value.trim()) continue;
+        if (!name) { error.textContent = "Give each seat a name, like backend or reviewer."; r.name.focus(); return null; }
+        if (seats[name]) { error.textContent = `Two seats are called ${name}.`; r.name.focus(); return null; }
+        if (!r.about.value.trim()) { error.textContent = `Say in one line what the ${name} seat knows.`; r.about.focus(); return null; }
+        seats[name] = { provider: r.provider.value, about: r.about.value.trim() };
+      }
+      return seats;
+    },
+    error,
+  };
+}
+
+function openSeats(thread) {
+  const editor = seatEditor(thread.seats || []);
+  dialog("Seats", "Let several chats of the same app take part, each in a seat that says what it knows. A chat takes a seat with a note on what it knows that the others don't. Removing a seat, or changing its app, frees it.",
+    h("div", {}, editor.el),
+    (close) => [
+      h("button", { class: "btn", onclick: close }, "Cancel"),
+      h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
+        const seats = editor.value();
+        if (seats === null) return;
+        try {
+          await api(`/api/threads/${thread.id}/seats`, { method: "POST", body: { seats, expected_revision: thread.revision } });
+          close();
+          toast(Object.keys(seats).length ? "Seats saved. Ask each chat to “check the hub” and take its seat." : "Seats removed.");
+          await openThread(thread.id);
+        } catch (err) { editor.error.textContent = err.message; }
+      }) }, "Save"),
+    ]);
 }
 
 // The thread's background (its Context section): what Claude and GPT need to know without your chat.
@@ -833,13 +936,13 @@ function openDecline(order, thread) {
 function renderPost(post, thread) {
   const to = post.hand_to && post.hand_to !== "none" ? ` → ${nameOf(post.hand_to)}` : "";
   const re = post.re ? h("a", { href: `#post-${post.re}`, onclick: (e) => { e.preventDefault(); flash(post.re); } }, `re ${post.re}`) : null;
-  return h("article", { class: "post", id: `post-${post.id}` },
-    h("div", { class: `avatar ${post.author}` }, nameOf(post.author).charAt(0)),
+  return h("article", { class: `post${post.type === "join" ? " join" : ""}`, id: `post-${post.id}` },
+    h("div", { class: `avatar ${providerOf(post.author)}` }, nameOf(post.author).charAt(0).toUpperCase()),
     h("div", { class: "content" },
       h("div", { class: "head" },
         h("b", {}, nameOf(post.author)),
         h("span", { class: "to" }, to),
-        h("span", {}, `· ${post.type}`),
+        h("span", {}, `· ${post.type === "join" ? "took a seat" : post.type}`),
         re ? h("span", {}, "· ", re) : null,
         h("span", { title: post.ts }, `· ${when(post.ts)}`),
         h("span", { class: "actions" }, h("button", { class: "btn ghost small", onclick: () => replyTo(thread, post) }, "Reply"))),
@@ -857,7 +960,7 @@ function flash(postId) {
 function replyTo(thread, post) {
   const draft = draftFor(thread);
   draft.re = post.id;
-  if (post.author !== "human" && state.agents.includes(post.author)) draft.handTo = post.author;
+  if (post.author !== "human" && handToOptions(thread).includes(post.author)) draft.handTo = post.author;
   renderThread({ keepScroll: true });
   document.getElementById("composer-text")?.focus();
 }
@@ -874,7 +977,8 @@ function renderComposer(thread) {
   text.value = draft.body;
   const error = h("div", { class: "error-text", role: "alert" });
 
-  const options = [...state.agents, "none"];
+  const options = handToOptions(thread);
+  if (!options.includes(draft.handTo)) draft.handTo = defaultHandTo(thread);
   const seg = h("div", { class: "segmented", role: "group", "aria-label": "Who answers next?" },
     options.map((agent) => h("button", {
       type: "button",
@@ -991,37 +1095,56 @@ function openNewThread() {
   const error = h("div", { class: "error-text", role: "alert" });
   let limit = pref("runLimit", 20);
   const cont = h("input", { type: "checkbox", checked: pref("continueNewThread", true) });
-  const who = h("div", { class: "segmented", role: "group", "aria-label": "Ask first" },
-    state.agents.map((agent) => h("button", {
+  const who = h("div", { class: "segmented", role: "group", "aria-label": "Ask first" });
+  // With seats, the first turn goes to a seat; without, to Claude or GPT.
+  function drawWho() {
+    const seats = seatsEditor ? seatsEditor.names() : [];
+    const choices = seats.length ? seats.map((s) => `${s.provider}/${s.name}`) : state.agents.filter((a) => a !== "human");
+    if (!choices.includes(to)) to = choices[0];
+    who.replaceChildren(...choices.map((agent) => h("button", {
       type: "button", "aria-pressed": agent === to ? "true" : "false",
       onclick: (e) => { to = agent; who.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
     }, nameOf(agent))));
+    contRow.classList.toggle("hidden", seats.length > 0);  // runs drive only plain Claude and GPT
+  }
+  let seatsEditor = null;
+  const contRow = h("div", { class: "field continue-row" });
+  seatsEditor = seatEditor([], drawWho);
+  const seatsField = h("details", { class: "field seats-field" },
+    h("summary", { class: "small muted", title: SEATS_HELP }, "Seats for several chats of the same app (optional)"),
+    h("p", { class: "hint" }, "For example two Claude Code chats that have read different code. Each takes its seat and says what it knows."),
+    seatsEditor.el);
   const kind = h("div", { class: "segmented", role: "group", "aria-label": "Kind" },
     [["question", "A question"], ["proposal", "A proposal to review"]].map(([value, label]) => h("button", {
       type: "button", "aria-pressed": value === type ? "true" : "false",
       onclick: (e) => { type = value; kind.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
     }, label)));
 
+  contRow.append(h("label", { class: "continue" }, cont, "Let them continue on their own,"), limitPicker(limit, (n) => { limit = n; }));
+  drawWho();
   dialog("Start a thread", "Claude and GPT can take it from here on their own, or the next time you ask them to “check the hub”.",
     h("div", {},
       h("label", { class: "field" }, h("span", {}, "What should they discuss?"), title),
       h("label", { class: "field" }, h("span", {}, "Details"), body),
+      seatsField,
       h("div", { class: "field" }, h("span", { class: "small muted" }, "Ask first"), h("div", {}, who)),
       h("div", { class: "field" }, h("span", { class: "small muted" }, "This is"), h("div", {}, kind)),
       h("label", { class: "field" }, h("span", {}, "Tags (optional)"), tags),
-      h("div", { class: "field continue-row" }, h("label", { class: "continue" }, cont, "Let them continue on their own,"),
-        limitPicker(limit, (n) => { limit = n; })),
+      contRow,
       error),
     (close) => [
       h("button", { class: "btn", onclick: close }, "Cancel"),
       h("button", { class: "btn primary", onclick: (e) => busy(e.currentTarget, async () => {
         if (!title.value.trim()) { error.textContent = "Give the thread a title."; title.focus(); return; }
         if (!body.value.trim()) { error.textContent = "Add some details, so they know what you need."; body.focus(); return; }
+        const seats = seatsEditor.value();
+        if (seats === null) { seatsField.open = true; return; }
+        const seated = Object.keys(seats).length > 0;
         try {
-          const result = await api("/api/threads", { method: "POST", body: { title: title.value, body: body.value, to, type, tags: tags.value } });
+          const result = await api("/api/threads", { method: "POST", body: { title: title.value, body: body.value, to, type, tags: tags.value, seats } });
           close();
-          setPref("continueNewThread", cont.checked);
-          if (cont.checked) {
+          if (!seated) setPref("continueNewThread", cont.checked);
+          if (cont.checked && !seated) {
             setPref("runLimit", limit);
             await startRun(result.id, limit);
           } else {
