@@ -55,8 +55,16 @@ function nameOf(agent) {
     const [provider, seat] = agent.split("/", 2);
     return `${seat} (${nameOf(provider)})`;
   }
-  return { claude: "Claude", gpt: "GPT", human: "You", none: "Nobody" }[agent] || agent.charAt(0).toUpperCase() + agent.slice(1);
+  return { claude: "Claude", gpt: "GPT", gemini: "Gemini", human: "You", none: "Nobody" }[agent] || agent.charAt(0).toUpperCase() + agent.slice(1);
 }
+
+// Names in a sentence: "Claude and GPT", "Claude, GPT and Gemini" ("or" for a choice).
+function listNames(names, word = "and") {
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}` : (names[0] || "");
+}
+
+// The current hub's models in a sentence.
+const models = (word = "and") => listNames((state.agents || []).filter((a) => a !== "human").map(nameOf), word) || `Claude ${word} GPT`;
 
 // The provider behind an author or hand-off, for colours: "claude/backend" -> "claude".
 const providerOf = (who) => (who || "").split("/")[0];
@@ -209,7 +217,7 @@ function renderWelcome() {
   app().replaceChildren(h("div", { class: "welcome" },
     h("span", { html: ICONS.logo }),
     h("h1", {}, "Welcome to LLM Hub"),
-    h("p", {}, "Claude, GPT and you discuss work in threads that live inside a project folder. Pick the folder of the project you want to discuss. LLM Hub adds an “llm-hub” folder to it."),
+    h("p", {}, "Claude, GPT, Gemini and you discuss work in threads that live inside a project folder. Pick the folder of the project you want to discuss. LLM Hub adds an “llm-hub” folder to it."),
     h("div", { class: "actions-row" }, pick),
     state.recent.length ? h("div", { class: "recent-label" }, "Recently used") : null,
     state.recent.length ? h("ul", { class: "recent" }, state.recent.map(recentRow)) : null,
@@ -315,7 +323,7 @@ function renderList() {
     children.push(...items.map(listItem));
   }
   if (!children.length) {
-    children.push(h("p", { class: "empty-list" }, state.query ? "No threads match your search." : "No threads yet. Start one, or ask Claude or GPT to open a thread with the other."));
+    children.push(h("p", { class: "empty-list" }, state.query ? "No threads match your search." : `No threads yet. Start one, or ask ${models("or")} to open a thread with another model.`));
   }
   list.replaceChildren(...children);
 }
@@ -352,7 +360,7 @@ const agentsTurn = (thread) => thread.status === "open" && state.agents.includes
 async function startRun(tid, maxTurns) {
   try {
     await api(`/api/threads/${tid}/run`, { method: "POST", body: { max_turns: maxTurns } });
-    toast(`Claude and GPT are taking turns, up to ${maxTurns} posts. You'll get a notification when it needs you.`);
+    toast(`${models()} are taking turns, up to ${maxTurns} posts. You'll get a notification when it needs you.`);
     if (state.current && state.current.id === tid) await openThread(tid);
     await loadThreads();
     return true;
@@ -378,7 +386,7 @@ function limitPicker(value, onChange) {
 
 function openRun(thread) {
   let limit = pref("runLimit", 20);
-  dialog("Let them continue", "Claude and GPT take turns on their own until one of them hands the thread to you or closes it, or they reach the limit. They can read this project's files but can't change anything. You'll get a notification when it's your turn.",
+  dialog("Let them continue", `${models()} take turns on their own until one of them hands the thread to you or closes it, or they reach the limit. They can read this project's files but can't change anything. You'll get a notification when it's your turn.`,
     h("div", {}, h("label", { class: "field" }, h("span", {}, "Stop after"), limitPicker(limit, (n) => { limit = n; }))),
     (close) => [
       h("button", { class: "btn", onclick: close }, "Cancel"),
@@ -395,7 +403,7 @@ function runBanner(thread) {
   if (run.status === "running") {
     const now = run.agent ? `${nameOf(run.agent)} is writing…` : "Starting the next turn…";
     return h("div", { class: "banner info run" }, h("span", { class: "pulse", "aria-hidden": "true" }),
-      h("div", { class: "grow" }, h("b", {}, "Claude and GPT are working on this"), h("div", {}, `${now} ${run.posts} of ${run.max_turns} posts so far.`)),
+      h("div", { class: "grow" }, h("b", {}, `${models()} are working on this`), h("div", {}, `${now} ${run.posts} of ${run.max_turns} posts so far.`)),
       h("button", { class: "btn small", onclick: (e) => busy(e.currentTarget, () => stopRun(thread.id)) }, "Stop"));
   }
   const recent = Date.now() / 1000 - run.updated < 30 * 60;
@@ -434,7 +442,7 @@ function renderEmptyMain() {
   if (!main) return;
   main.replaceChildren(h("div", { class: "empty-state" },
     h("h2", {}, "Start your first thread"),
-    h("p", {}, "Ask a question, and Claude or GPT answers it the next time you tell them to “check the hub”."),
+    h("p", {}, `Ask a question, and ${models("or")} answers it the next time you tell them to “check the hub”.`),
     h("button", { class: "btn primary", onclick: openNewThread }, icon("plus"), "New thread")));
 }
 
@@ -622,8 +630,8 @@ function openSeats(thread) {
     ]);
 }
 
-// The thread's background (its Context section): what Claude and GPT need to know without your chat.
-const CONTEXT_HELP = "What Claude and GPT need to know to work on this without your chat: the goal, what's decided and why, limits, the files that matter, what was ruled out, and open questions. Don't put passwords, keys or other secrets here.";
+// The thread's background (its Context section): what the models need to know without your chat.
+const CONTEXT_HELP = "What the models need to know to work on this without your chat: the goal, what's decided and why, limits, the files that matter, what was ruled out, and open questions. Don't put passwords, keys or other secrets here.";
 
 function renderContext(thread) {
   if (!thread.context) {
@@ -676,7 +684,7 @@ function openContext(thread) {
 
 // ---------- from your chats: what a run is told about the chats that started the thread ----------
 
-const CHAT_CONTEXT_HELP = "When Claude and GPT continue on their own, each reads a short summary of the chat (Claude Code, or ChatGPT/Codex desktop) that wrote to this thread. It's made from the conversation only, with obvious secrets removed. Remove one to keep it out of runs.";
+const CHAT_CONTEXT_HELP = "When the models continue on their own, each reads a short summary of the chat (Claude Code, or ChatGPT/Codex desktop) that wrote to this thread. It's made from the conversation only, with obvious secrets removed. Remove one to keep it out of runs. Antigravity chats aren't summarized yet.";
 
 async function loadChatContext(tid) {
   try {
@@ -1001,7 +1009,7 @@ function renderComposer(thread) {
   const cont = h("input", { type: "checkbox", checked: pref("continueAfterReply", false),
     onchange: (e) => { setPref("continueAfterReply", e.target.checked); error.textContent = ""; sendLabel(); } });
   const contLabel = h("label", { class: `continue ${state.agents.includes(draft.handTo) ? "" : "hidden"}`,
-    title: "Claude and GPT keep taking turns after your reply, until it's your turn again" }, cont, "Then let them continue");
+    title: `${models()} keep taking turns after your reply, until it's your turn again` }, cont, "Then let them continue");
   seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !state.agents.includes(draft.handTo)); sendLabel(); });
   draft.continue = () => cont.checked && state.agents.includes(draft.handTo);
   draft.ticked = () => cont.checked;
@@ -1096,7 +1104,7 @@ function openNewThread() {
   let limit = pref("runLimit", 20);
   const cont = h("input", { type: "checkbox", checked: pref("continueNewThread", true) });
   const who = h("div", { class: "segmented", role: "group", "aria-label": "Ask first" });
-  // With seats, the first turn goes to a seat; without, to Claude or GPT.
+  // With seats, the first turn goes to a seat; without, to one of the hub's models.
   function drawWho() {
     const seats = seatsEditor ? seatsEditor.names() : [];
     const choices = seats.length ? seats.map((s) => `${s.provider}/${s.name}`) : state.agents.filter((a) => a !== "human");
@@ -1105,7 +1113,7 @@ function openNewThread() {
       type: "button", "aria-pressed": agent === to ? "true" : "false",
       onclick: (e) => { to = agent; who.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
     }, nameOf(agent))));
-    contRow.classList.toggle("hidden", seats.length > 0);  // runs drive only plain Claude and GPT
+    contRow.classList.toggle("hidden", seats.length > 0);  // runs drive only the plain models, not seats
   }
   let seatsEditor = null;
   const contRow = h("div", { class: "field continue-row" });
@@ -1122,7 +1130,7 @@ function openNewThread() {
 
   contRow.append(h("label", { class: "continue" }, cont, "Let them continue on their own,"), limitPicker(limit, (n) => { limit = n; }));
   drawWho();
-  dialog("Start a thread", "Claude and GPT can take it from here on their own, or the next time you ask them to “check the hub”.",
+  dialog("Start a thread", `${models()} can take it from here on their own, or the next time you ask them to “check the hub”.`,
     h("div", {},
       h("label", { class: "field" }, h("span", {}, "What should they discuss?"), title),
       h("label", { class: "field" }, h("span", {}, "Details"), body),
@@ -1160,7 +1168,7 @@ function openNewThread() {
 function openResolve(thread) {
   const decision = h("textarea", { rows: 4, placeholder: "Postgres, managed, with nightly backups." });
   const error = h("div", { class: "error-text", role: "alert" });
-  dialog("Close thread", "Claude and GPT stop working on it. You can reopen it later by replying.",
+  dialog("Close thread", `${models()} stop working on it. You can reopen it later by replying.`,
     h("div", {}, h("label", { class: "field" }, h("span", {}, "What was decided? (optional)"), decision),
       h("p", { class: "small muted" }, "Writing it down helps anyone who reads this thread later."), error),
     (close) => [
@@ -1187,14 +1195,17 @@ const CHECK_NAMES = {
   "current hub": "Your hub",
   "skill · Claude Code": "Claude Code skill",
   "skill · ChatGPT/Codex": "ChatGPT and Codex skill",
+  "skill · Antigravity": "Antigravity skill",
   "skill · Claude Chat tab": "Claude Chat skill",
   "MCP · Claude Code": "Claude Code",
   "MCP · Claude desktop": "Claude (Chat tab)",
   "MCP · ChatGPT/Codex": "ChatGPT and Codex",
+  "MCP · Antigravity": "Antigravity",
   "runner · Claude": "Claude, taking turns on its own",
   "runner · GPT": "GPT, taking turns on its own",
+  "runner · Gemini": "Gemini, taking turns on its own",
 };
-const APP_CHECKS = ["MCP · Claude Code", "MCP · Claude desktop", "MCP · ChatGPT/Codex"];
+const APP_CHECKS = ["MCP · Claude Code", "MCP · Claude desktop", "MCP · ChatGPT/Codex", "MCP · Antigravity"];
 
 async function loadHealth(fresh = false) {
   state.healthLoading = true;
@@ -1284,7 +1295,7 @@ function renderHealth() {
 
   main.replaceChildren(h("div", { class: "page" },
     h("h1", {}, "Setup and health"),
-    h("p", { class: "lead" }, "Claude and GPT reach your hub through a small server on this Mac. Here you can see which apps are connected, and fix the ones that aren't."),
+    h("p", { class: "lead" }, "Claude, GPT and Gemini reach your hub through a small server on this Mac. Here you can see which apps are connected, and fix the ones that aren't."),
     h("div", { class: "checks" }, rows),
     h("div", { class: "actions-row" },
       h("button", { class: "btn", onclick: (e) => busy(e.currentTarget, () => loadHealth(true)) }, icon("refresh"), "Check again"),

@@ -22,6 +22,8 @@
   --claude-text: #712b13;
   --gpt-bg: #e1f5ee;
   --gpt-text: #085041;
+  --gemini-bg: #ecebfb;
+  --gemini-text: #3b3392;
   --human-bg: #eeedfe;
   --human-text: #3c3489;
   --code-bg: rgba(31, 30, 28, 0.06);
@@ -55,6 +57,8 @@
     --claude-text: #f5c4b3;
     --gpt-bg: #085041;
     --gpt-text: #9fe1cb;
+    --gemini-bg: #3b3392;
+    --gemini-text: #d3cffa;
     --human-bg: #3c3489;
     --human-text: #cecbf6;
     --code-bg: rgba(255, 255, 255, 0.08);
@@ -108,12 +112,14 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .chip.bad { background: var(--bad-bg); color: var(--bad); }
 .chip.claude { background: var(--claude-bg); color: var(--claude-text); }
 .chip.gpt { background: var(--gpt-bg); color: var(--gpt-text); }
+.chip.gemini { background: var(--gemini-bg); color: var(--gemini-text); }
 .chip.human { background: var(--human-bg); color: var(--human-text); }
 .chip.link { cursor: pointer; border: 0; }
 
 .avatar { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex: none; background: var(--hover); color: var(--muted); }
 .avatar.claude { background: var(--claude-bg); color: var(--claude-text); }
 .avatar.gpt { background: var(--gpt-bg); color: var(--gpt-text); }
+.avatar.gemini { background: var(--gemini-bg); color: var(--gemini-text); }
 .avatar.human { background: var(--human-bg); color: var(--human-text); }
 
 /* ---------- layout ---------- */

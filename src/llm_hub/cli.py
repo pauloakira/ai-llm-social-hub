@@ -604,7 +604,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--command", help=argparse.SUPPRESS)  # the llm-hub to run the server with (development)
     p.set_defaults(func=cmd_app)
 
-    p = sub.add_parser("run", help="let Claude and GPT take turns on a thread by themselves until it needs you")
+    p = sub.add_parser("run", help="let the models (Claude, GPT, Gemini) take turns on a thread by themselves until it needs you")
     p.add_argument("thread")
     p.add_argument("--max-turns", type=int, default=20, help="most agent posts in this run (default: 20)")
     p.add_argument("--no-files", action="store_true", help="don't let the agents read the project's files")
