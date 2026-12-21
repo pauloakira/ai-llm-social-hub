@@ -552,7 +552,7 @@ def create_app(config: AppConfig) -> Starlette:
     async def remove_chat_context(request: Request) -> Response:
         current = hub()
         tid = current.get(request.path_params["tid"]).id
-        removed = handoff.remove(current.root, tid, request.path_params["agent"])
+        removed = handoff.remove(current.root, tid, request.path_params["agent"].replace("+", "/"))  # a seat
         return JSONResponse({"removed": removed, **await run_in_threadpool(chat_context_of, current, tid)})
 
     # ----- live updates -----

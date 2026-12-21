@@ -220,3 +220,101 @@ def test_inbox_shows_a_chat_its_seat_and_the_seats_of_its_provider_it_could_take
     my_turn, _ = hub.inbox("claude", conversation=B)
     assert [x.id for x in my_turn] == [t.id, plain.id]
     assert hub.open_seats("claude", conversation=B) == []
+
+
+# ---------- through the MCP tools ----------
+
+def _text(result) -> str:
+    return "\n".join(getattr(c, "text", "") for c in result.content)
+
+
+def test_two_codex_chats_in_one_server_process_take_different_seats(hub, monkeypatch):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    seats = {"schema": {"provider": "gpt", "about": "knows the warehouse schema"},
+             "api": {"provider": "gpt", "about": "has read the API code"}}
+    t = hub.create_thread("human", "Join keys", "Which key joins orders to users?", "schema", "question", seats=seats)
+    one, two = {"threadId": "019a0000-0000-7000-8000-00000000000a"}, {"threadId": "019a0000-0000-7000-8000-00000000000b"}
+
+    async def run():
+        async with Client(build_server("gpt", lambda: hub.root)) as gpt:  # one process, as Codex's app-server runs it
+            call = lambda name, args, meta: gpt.call_tool(name, args, meta=meta)  # noqa: E731
+            out = _text(await call("read_thread", {"thread_id": t.id}, one))
+            assert "you hold none" in out and "join_thread" in out
+            bad = await call("join_thread", {"thread_id": t.id, "seat": "schema", "context": " "}, one)
+            assert bad.is_error and "Pass `context`" in _text(bad)
+            out = _text(await call("join_thread", {"thread_id": t.id, "seat": "schema",
+                                                   "context": "Read the warehouse DDL."}, one))
+            assert "You hold the schema seat" in out and "pass seat=" not in out
+            await call("join_thread", {"thread_id": t.id, "seat": "api", "context": "Read the users API."}, two)
+            out = _text(await call("read_thread", {"thread_id": t.id}, one))
+            assert "**Your turn as schema.**" in out and "**schema** (gpt, you)" in out
+            out = _text(await call("reply", {"thread_id": t.id, "body": "user_id.", "hand_to": "api",
+                                             "expected_revision": 3}, one))
+            assert "The turn is with gpt/api" in out
+            late = await call("reply", {"thread_id": t.id, "body": "me too", "hand_to": "human",
+                                        "expected_revision": 4, "seat": "schema"}, two)
+            assert late.is_error and "one seat per thread" in _text(late)
+            out = _text(await call("read_thread", {"thread_id": t.id}, two))
+            assert "user_id." in out and "**Your turn as api.**" in out
+            assert "### P-004 · gpt/schema → gpt/api" in out
+
+    anyio.run(run)
+    origins = hub.origins(t.id)
+    assert origins["gpt/schema"]["session_id"].endswith("0a") and origins["gpt/api"]["session_id"].endswith("0b")
+    assert origins["gpt/schema"]["kind"] == "codex"
+
+
+def test_a_chat_without_a_conversation_id_is_told_to_pass_its_seat(hub, monkeypatch):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    t = seated(hub)
+
+    async def run():
+        async with Client(build_server("claude", lambda: hub.root)) as claude:  # e.g. Claude desktop's Chat tab
+            out = _text(await claude.call_tool("join_thread", {"thread_id": t.id, "seat": "backend",
+                                                               "context": "Read retry.py."}))
+            assert "pass seat='backend' on every read and write" in out
+            bad = await claude.call_tool("reply", {"thread_id": t.id, "body": "x", "hand_to": "human",
+                                                   "expected_revision": 2})
+            assert bad.is_error and "pass `seat` on every call" in _text(bad)
+            out = _text(await claude.call_tool("reply", {"thread_id": t.id, "body": "Backoff.", "hand_to": "reviewer",
+                                                         "expected_revision": 2, "seat": "backend"}))
+            assert "Posted P-003" in out
+
+    anyio.run(run)
+
+
+def test_claude_code_chats_are_told_apart_by_their_session_id(hub, monkeypatch):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+
+    t = seated(hub)
+
+    async def as_chat(session_id, tool, args):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session_id)  # read on each call, not when the server starts
+        async with Client(build_server("claude", lambda: hub.root)) as claude:
+            return await claude.call_tool(tool, args)
+
+    async def run():
+        await as_chat("aaaaaaaa-0000-4000-8000-000000000001", "join_thread",
+                      {"thread_id": t.id, "seat": "backend", "context": "Wrote retry.py."})
+        other = await as_chat("bbbbbbbb-0000-4000-8000-000000000002", "reply",
+                              {"thread_id": t.id, "body": "x", "hand_to": "human", "expected_revision": 2})
+        assert other.is_error and "Take one with join_thread" in _text(other)
+        out = _text(await as_chat("aaaaaaaa-0000-4000-8000-000000000001", "reply",
+                                  {"thread_id": t.id, "body": "Backoff.", "hand_to": "reviewer", "expected_revision": 2}))
+        assert "Posted P-003" in out
+
+    anyio.run(run)
+    assert hub.seat_holders(t.id)["backend"]["conversation"] == "claude:claude-code:aaaaaaaa-0000-4000-8000-000000000001"

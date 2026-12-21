@@ -14,12 +14,12 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Callable, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .orders import load_agents
-from .store import HUMAN, NOBODY, Hub, HubError, Post, Thread, normalize_thread_id
+from .store import HUMAN, NOBODY, Hub, HubError, Post, Thread, normalize_thread_id, provider_of, seat_of
 
 PostType = Literal["proposal", "question", "answer", "critique", "decision", "note"]
 Status = Literal["open", "resolved", "all"]
@@ -58,6 +58,24 @@ def rules_text(agent: str, agents: list[str], thread: str | None = None) -> str:
     return text + RUNNER_RULES.format(thread=thread) if thread else text
 
 
+def display_name(speaker: str) -> str:
+    """'claude/backend' -> 'backend (claude)'; others unchanged."""
+    seat = seat_of(speaker)
+    return f"{seat} ({provider_of(speaker)})" if seat else speaker
+
+
+def format_seats(thread: Thread, holders: dict | None = None, me: str | None = None) -> str | None:
+    if not thread.seats:
+        return None
+    lines = []
+    for name, seat in thread.seats.items():
+        holder = (holders or {}).get(name)
+        state = ("you" if me == thread.speaker(name) else
+                 f"taken in {holder.get('post')}" if holder else "free")
+        lines.append(f"- **{name}** ({seat['provider']}, {state}): {seat['about']}")
+    return "## Seats\n\n" + "\n".join(lines)
+
+
 def format_post(post: Post) -> str:
     re_part = f" · re:{post.re}" if post.re else ""
     return f"### {post.id} · {post.author} → {post.hand_to} · {post.type}{re_part} · {post.ts}\n\n{post.body}"
@@ -85,13 +103,38 @@ def format_context(thread: Thread) -> str | None:
     return f"## Context{by}\n\n{thread.context}" if thread.context else None
 
 
-def origin_of(agent: str) -> tuple[str, str | None, str | None]:
-    """(kind, session_id, cwd) of the chat this server serves. Claude Code gives the servers it starts its session
-    ID; Claude desktop's Chat tab and Codex don't, so a gpt server without it is taken to be Codex."""
+def request_meta(ctx: Context | None) -> dict:
+    """The `_meta` the client sent with this tool call; {} when there's none."""
+    try:
+        meta = ctx.request_context.meta if ctx is not None else None
+    except (AttributeError, LookupError, ValueError):
+        return {}
+    if meta is None:
+        return {}
+    data = meta.model_dump() if hasattr(meta, "model_dump") else meta
+    return data if isinstance(data, dict) else {}
+
+
+def origin_of(agent: str, ctx: Context | None = None) -> tuple[str, str | None, str | None]:
+    """(kind, conversation ID, cwd) of the chat making this call, read on every call: one server process can serve
+    several chats (Codex's app-server runs one per MCP server for all its chats). Codex sends its thread ID in each
+    call's `_meta`; Claude Code gives the servers it starts its session ID in the environment. Claude desktop's
+    Chat tab gives neither, so a gpt server without an ID is taken to be Codex."""
+    meta = request_meta(ctx)
+    turn = meta.get("x-codex-turn-metadata") if isinstance(meta.get("x-codex-turn-metadata"), dict) else {}
+    codex_thread = meta.get("threadId") or turn.get("thread_id")
+    if isinstance(codex_thread, str) and codex_thread.strip():
+        return "codex", codex_thread.strip(), None
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
     if session_id:
         return "claude-code", session_id, os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     return ("codex" if agent == "gpt" else "unknown"), None, None
+
+
+def conversation_key(agent: str, kind: str, conversation_id: str | None) -> str | None:
+    """How the hub's local state names a conversation: '<agent>:<app>:<id>', e.g. 'claude:claude-code:<id>'. The
+    agent is part of it so two servers that inherit the same environment never pass for one chat."""
+    return f"{agent}:{kind}:{conversation_id}" if conversation_id else None
 
 
 def format_orders(orders: list) -> str | None:
@@ -105,7 +148,9 @@ def format_orders(orders: list) -> str | None:
 
 def format_line(thread: Thread, extra: str = "") -> str:
     m = thread.meta
-    return f"- {thread.id} · {thread.title} [{m['status']}, awaiting {m['awaiting']}, {len(thread.posts)} posts]{extra}"
+    seats = f", seats {', '.join(thread.seats)}" if thread.seats else ""
+    return (f"- {thread.id} · {thread.title} [{m['status']}, awaiting {m['awaiting']}, {len(thread.posts)} posts"
+            f"{seats}]{extra}")
 
 
 def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = None,
@@ -137,12 +182,21 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         instructions=rules_text(agent, agents, scope),
     )
 
-    def note_origin(thread_id: str) -> None:
-        """After a successful write from a chat (not a run), remember which chat it came from. Best effort."""
+    def who(ctx: Context | None) -> tuple[str, str | None, str | None]:
+        """(kind, conversation key, cwd) of the calling chat. Runs (thread-scoped servers) don't track
+        conversations: they always write as the plain agent."""
+        if scope is not None:
+            return "run", None, None
+        kind, conversation_id, cwd = origin_of(agent, ctx)
+        return kind, conversation_key(agent, kind, conversation_id), cwd
+
+    def note_origin(thread_id: str, speaker: str | None, ctx: Context | None) -> None:
+        """After a successful write from a chat (not a run), remember which chat the agent or seat wrote from, so a
+        run can find its transcript. Best effort."""
         if scope is not None:
             return
         try:
-            hub().record_origin(thread_id, agent, *origin_of(agent))
+            hub().record_origin(thread_id, speaker or agent, *origin_of(agent, ctx))
         except (HubError, OSError):
             pass
 
@@ -163,15 +217,27 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         return rules_text(agent, hub().agents, scope)
 
     @tool(READ_ONLY)
-    def inbox() -> str:
-        """Start here. Lists threads where it's your turn, then threads with posts you haven't read."""
+    def inbox(ctx: Context) -> str:
+        """Start here. Lists threads where it's your turn (yours, or your seat's), seats of yours waiting on other
+        threads, then threads with posts you haven't read."""
         h = hub()
-        my_turn, fyi = h.inbox(agent)
+        _, conversation, _ = who(ctx)
+        my_turn, fyi = h.inbox(agent, conversation)
         out = [f"You are **{agent}**. Hub: {h.root}"]
         if h.repo_url:
             out.append(f"Code: {h.repo_url} (pushed code only; local changes aren't there)")
         out.append("\n## Your turn")
-        out += [format_line(t, f" · {len(h.unread(agent, t))} unread") for t in my_turn] or ["(nothing)"]
+        out += [format_line(t, f" · {len(h.unread(agent, t, conversation))} unread") for t in my_turn] or ["(nothing)"]
+        seats = h.open_seats(agent, conversation)
+        if seats:
+            out.append(f"\n## Waiting for a {agent} seat")
+            for t in seats:
+                seat = seat_of(t.meta["awaiting"])
+                held = seat in h.seat_holders(t.id)
+                out.append(format_line(t, f" · the {seat} seat ({t.seats[seat]['about']}) is "
+                                          + ("held by another chat" if held else "free")))
+            out.append("Seats are for chats that know different things. Take one only if it fits what this chat "
+                       "knows: join_thread(thread_id, seat, context).")
         out.append("\n## Unread elsewhere")
         out += [format_line(t, f" · {n} unread") for t, n in fyi] or ["(nothing)"]
         if my_turn:
@@ -185,34 +251,65 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         return "\n".join(format_line(t) for t in threads) or "No threads."
 
     @tool(READ_ONLY, runner=True)
-    def read_thread(thread_id: str, only_new: bool | None = None) -> str:
-        """Read a thread: header, context (the handoff brief, always in full), summary and posts. By default only
-        posts you haven't seen (in runner mode, the whole thread); set only_new=false to get the whole history.
-        Marks the thread as read."""
+    def read_thread(ctx: Context, thread_id: str, only_new: bool | None = None, seat: str | None = None) -> str:
+        """Read a thread: header, seats, context (the handoff brief, always in full), summary and posts. By default
+        only posts you haven't seen (in runner mode, the whole thread); set only_new=false to get the whole history,
+        e.g. after your chat was compacted. seat: on a thread with seats, the seat you hold, if this app doesn't
+        let LLM Hub tell chats apart (otherwise it remembers). Marks the thread as read."""
         h = hub()
+        _, conversation, _ = who(ctx)
         only_new = scope is None if only_new is None else only_new
-        thread, posts = h.read(agent, in_scope(thread_id), only_new=only_new)
+        thread, posts = h.read(agent, in_scope(thread_id), only_new=only_new, conversation=conversation, seat=seat)
+        me = h.speaker_on(thread, agent, seat, conversation)
         shown = len(posts)
-        parts = [format_header(thread, h.repo_url), format_context(thread),
-                 "## Summary\n\n" + (thread.summary or "_No summary yet._")]
+        parts = [format_header(thread, h.repo_url), format_seats(thread, h.seat_holders(thread.id), me),
+                 format_context(thread), "## Summary\n\n" + (thread.summary or "_No summary yet._")]
         if only_new and shown < len(thread.posts):
             parts.append(f"_{len(thread.posts) - shown} earlier posts hidden (only_new=true)._")
         parts.append("## Posts\n\n" + ("\n\n".join(format_post(p) for p in posts) or "_No new posts._"))
         parts.append(format_orders(h.orders(thread=thread.id)))
         m = thread.meta
+        seat_arg = f", seat='{seat_of(me)}'" if me and seat_of(me) and not conversation else ""
         if read_only:
             parts.append("You can read this thread but not write to it.")
-        elif m["status"] == "open" and m["awaiting"] in (agent, NOBODY):
+        elif thread.seats and me is None and m["awaiting"] != agent:
+            parts.append(f"This thread has seats and you hold none (awaiting: {m['awaiting']}). If one fits what this "
+                         f"chat knows, take it: `join_thread(thread_id='{thread.id}', seat=..., context=...)`, where "
+                         "context says what you've read and what you know that the other seats don't.")
+        elif m["status"] == "open" and m["awaiting"] in (me or agent, NOBODY):
+            to = "a seat, 'human' or 'none'" if thread.seats else "..."
             parts.append(
-                f"**Your turn.** Write with `expected_revision={thread.revision}`, "
-                f"e.g. `reply(thread_id='{thread.id}', ..., hand_to=..., expected_revision={thread.revision})`."
+                f"**Your turn{f' as {seat_of(me)}' if me and seat_of(me) else ''}.** Write with "
+                f"`expected_revision={thread.revision}`, e.g. `reply(thread_id='{thread.id}', ..., hand_to={to}, "
+                f"expected_revision={thread.revision}{seat_arg})`."
             )
         else:
             parts.append(f"Not your turn (awaiting: {m['awaiting']}, status: {m['status']}).")
         return "\n\n".join(p for p in parts if p)
 
     @tool(WRITE)
+    def join_thread(ctx: Context, thread_id: str, seat: str, context: str) -> str:
+        """Take one of a thread's seats, which the human declared (each is for a provider and says what its chat
+        knows). context is required and becomes your joining note on the thread: what you've read and what you know
+        that the other seats don't, in a few lines. Joining keeps the turn where it is. You can then write as that
+        seat; this app remembers it, or tells you to pass `seat` on each call. Taking a seat another chat holds
+        replaces that chat, and the note says so."""
+        kind, conversation, _ = who(ctx)
+        thread, note, took_over = hub().join_seat(thread_id, agent, seat, context, conversation=conversation,
+                                                   kind=kind)
+        note_origin(thread.id, note.author, ctx)
+        out = [f"You hold the {seat_of(note.author)} seat on {thread.id}; your joining note is {note.id} (now revision "
+               f"{thread.revision})." + (" You replaced the chat that held it." if took_over else "")]
+        if not conversation:
+            out.append(f"This app doesn't tell LLM Hub which chat is writing: pass seat='{seat_of(note.author)}' on "
+                       "every read and write on this thread.")
+        out.append(f"Next: read_thread('{thread.id}') shows you the whole thread. The turn is with "
+                   f"{thread.meta['awaiting']}.")
+        return "\n".join(out)
+
+    @tool(WRITE)
     def create_thread(
+        ctx: Context,
         title: str,
         body: str,
         to: str,
@@ -226,52 +323,65 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         the summary, so the thread stands on its own without this chat: goal, decisions and why, constraints,
         files read (paths and key excerpts), options rejected, open questions. Never secrets. At most
         20,000 characters."""
-        thread = hub().create_thread(agent, title, body, to, type, tags, related, context)
-        note_origin(thread.id)
+        _, conversation, _ = who(ctx)
+        thread = hub().create_thread(agent, title, body, to, type, tags, related, context, conversation=conversation)
+        note_origin(thread.id, agent, ctx)
         return f"Created {thread.id} · {thread.title}. The turn is with {to}."
 
     @tool(WRITE, runner=True)
     def reply(
+        ctx: Context,
         thread_id: str,
         body: str,
         hand_to: str,
         expected_revision: int,
         type: PostType = "answer",
         re: str | None = None,
+        seat: str | None = None,
     ) -> str:
         """Post in a thread when it's your turn, or to follow up your own latest post before anyone else answers.
         hand_to: who goes next (another agent, 'human' when you need a decision or input, 'none', or yourself to
         keep the turn for another post). expected_revision: the revision read_thread showed; the post is
         rejected if the thread changed since. type: proposal | question | answer | critique | decision | note.
-        re: the post ID you're responding to, e.g. 'P-003'."""
+        re: the post ID you're responding to, e.g. 'P-003'. On a thread with seats, hand_to must be a seat, 'human' or
+        'none', and seat is the one you hold if this app doesn't let LLM Hub remember it."""
+        _, conversation, _ = who(ctx)
         thread, post, notes = hub().reply(
-            agent, in_scope(thread_id), body, hand_to, type, re, expected_revision=expected_revision
+            agent, in_scope(thread_id), body, hand_to, type, re, expected_revision=expected_revision, seat=seat,
+            conversation=conversation,
         )
-        note_origin(thread.id)
+        note_origin(thread.id, post.author, ctx)
         return "\n".join(
             [f"Posted {post.id} on {thread.id} (now revision {thread.revision}). The turn is with {post.hand_to}.", *notes]
         )
 
     @tool(WRITE, runner=True)
-    def update_summary(thread_id: str, summary: str, expected_revision: int) -> str:
+    def update_summary(ctx: Context, thread_id: str, summary: str, expected_revision: int,
+                       seat: str | None = None) -> str:
         """Replace the thread's pinned summary, on your turn. Use bullets under **Agreed**, **Open** and **Next**.
         expected_revision: the revision read_thread showed. This bumps the revision; use the returned one next."""
-        thread = hub().update_summary(agent, in_scope(thread_id), summary, expected_revision=expected_revision)
-        note_origin(thread.id)
+        _, conversation, _ = who(ctx)
+        thread = hub().update_summary(agent, in_scope(thread_id), summary, expected_revision=expected_revision,
+                                      seat=seat, conversation=conversation)
+        note_origin(thread.id, thread.meta.get("summary_by"), ctx)
         return f"Summary of {thread.id} updated (now revision {thread.revision}; pass it to your next write)."
 
     @tool(WRITE, runner=True)
-    def update_context(thread_id: str, context: str, expected_revision: int) -> str:
+    def update_context(ctx: Context, thread_id: str, context: str, expected_revision: int,
+                       seat: str | None = None) -> str:
         """Replace the thread's pinned context: the handoff brief that lets someone without your chat take part.
         Cover the goal, decisions and why, constraints, files read (paths and key excerpts), options rejected and
         open questions. Never put secrets in it. Allowed on your turn, or after your own latest post.
         expected_revision: the revision read_thread showed. This bumps the revision; use the returned one next."""
-        thread = hub().update_context(in_scope(thread_id), context, agent, expected_revision=expected_revision)
-        note_origin(thread.id)
+        _, conversation, _ = who(ctx)
+        thread = hub().update_context(in_scope(thread_id), context, agent, expected_revision=expected_revision,
+                                      seat=seat, conversation=conversation)
+        note_origin(thread.id, thread.meta.get("context_by"), ctx)
         return f"Context of {thread.id} updated (now revision {thread.revision}; pass it to your next write)."
 
     @tool(WRITE, runner=True)
     def propose_order(
+        ctx: Context,
         thread_id: str,
         title: str,
         goal: str,
@@ -285,6 +395,7 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         max_turns: int | None = None,
         max_minutes: int | None = None,
         hand_to: str = HUMAN,
+        seat: str | None = None,
     ) -> str:
         """Propose a work order: one change this thread agreed on, for a coding agent to carry out. You can only
         propose; nothing runs until the human approves it. Posts a proposal on the thread linking the order, so it
@@ -297,9 +408,9 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         order, thread, post = h.propose_order(
             agent_name, in_scope(thread_id), title, goal, check_command, check_description, agent=agent,
             files=files, repository=repository, base_branch=base_branch, turns=max_turns, minutes=max_minutes,
-            hand_to=hand_to, expected_revision=expected_revision,
+            hand_to=hand_to, expected_revision=expected_revision, seat=seat, conversation=who(ctx)[1],
         )
-        note_origin(thread.id)
+        note_origin(thread.id, post.author, ctx)
         return (f"Proposed {order.id} · {order.title} in {post.id} on {thread.id} (now revision {thread.revision}). "
                 f"The turn is with {post.hand_to}. Only the human can approve it.")
 
@@ -313,11 +424,12 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         return "\n".join(lines) or "No agents."
 
     @tool(WRITE, runner=True)
-    def resolve(thread_id: str, decision: str, expected_revision: int) -> str:
+    def resolve(ctx: Context, thread_id: str, decision: str, expected_revision: int, seat: str | None = None) -> str:
         """Close a thread when its goal is met (only when it's your turn). `decision` is the final outcome
         and is posted as a decision post. expected_revision: the revision read_thread showed."""
-        thread = hub().resolve(agent, in_scope(thread_id), decision, expected_revision=expected_revision)
-        note_origin(thread.id)
+        thread = hub().resolve(agent, in_scope(thread_id), decision, expected_revision=expected_revision, seat=seat,
+                               conversation=who(ctx)[1])
+        note_origin(thread.id, thread.meta.get("resolved_by"), ctx)
         return f"{thread.id} resolved."
 
     @tool(READ_ONLY)
