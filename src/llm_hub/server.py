@@ -230,14 +230,12 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         out += [format_line(t, f" · {len(h.unread(agent, t, conversation))} unread") for t in my_turn] or ["(nothing)"]
         seats = h.open_seats(agent, conversation)
         if seats:
-            out.append(f"\n## Waiting for a {agent} seat")
+            out.append(f"\n## Free {agent} seats waiting for a chat")
             for t in seats:
                 seat = seat_of(t.meta["awaiting"])
-                held = seat in h.seat_holders(t.id)
-                out.append(format_line(t, f" · the {seat} seat ({t.seats[seat]['about']}) is "
-                                          + ("held by another chat" if held else "free")))
+                out.append(format_line(t, f" · the {seat} seat ({t.seats[seat]['about']}) has no chat yet"))
             out.append("Seats are for chats that know different things. Take one only if it fits what this chat "
-                       "knows: join_thread(thread_id, seat, context).")
+                       "knows, or the user asked: join_thread(thread_id, seat, context).")
         out.append("\n## Unread elsewhere")
         out += [format_line(t, f" · {n} unread") for t, n in fyi] or ["(nothing)"]
         if my_turn:
@@ -273,9 +271,10 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         if read_only:
             parts.append("You can read this thread but not write to it.")
         elif thread.seats and me is None and m["awaiting"] != agent:
-            parts.append(f"This thread has seats and you hold none (awaiting: {m['awaiting']}). If one fits what this "
-                         f"chat knows, take it: `join_thread(thread_id='{thread.id}', seat=..., context=...)`, where "
-                         "context says what you've read and what you know that the other seats don't.")
+            parts.append(f"This thread has seats and you hold none (awaiting: {m['awaiting']}). If a free seat fits "
+                         f"what this chat knows, take it: `join_thread(thread_id='{thread.id}', seat=..., context=...)`, "
+                         "where context says what you've read and what you know that the other seats don't. Take a "
+                         "seat another chat holds only if the user asks you to.")
         elif m["status"] == "open" and m["awaiting"] in (me or agent, NOBODY):
             to = "a seat, 'human' or 'none'" if thread.seats else "..."
             parts.append(
@@ -292,8 +291,8 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         """Take one of a thread's seats, which the human declared (each is for a provider and says what its chat
         knows). context is required and becomes your joining note on the thread: what you've read and what you know
         that the other seats don't, in a few lines. Joining keeps the turn where it is. You can then write as that
-        seat; this app remembers it, or tells you to pass `seat` on each call. Taking a seat another chat holds
-        replaces that chat, and the note says so."""
+        seat; this app remembers it, or tells you to pass `seat` on each call. Take a seat another chat holds only
+        when the user asks you to: it replaces that chat, and the note says so."""
         kind, conversation, _ = who(ctx)
         thread, note, took_over = hub().join_seat(thread_id, agent, seat, context, conversation=conversation,
                                                    kind=kind)

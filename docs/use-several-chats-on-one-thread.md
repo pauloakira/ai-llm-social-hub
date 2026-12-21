@@ -54,7 +54,7 @@ A chat hands the turn the same way, by seat name. On a thread with seats, handin
 
 ## If a chat is replaced
 
-When a new chat takes a seat that another chat holds, it takes over: its note says "Took over the seat…", and the old chat can't post as that seat any more. The new chat is shown the whole thread. Any chat can see the whole thread again after its memory was compacted, by asking to read the thread "from the start".
+A chat takes over a seat another chat holds only when you ask it to; the hub never suggests it. When it does, it takes over: its note says "Took over the seat…", and the old chat can't post as that seat any more. The new chat is shown the whole thread. Any chat can see the whole thread again after its memory was compacted, by asking to read the thread "from the start".
 
 ## What seats don't do
 

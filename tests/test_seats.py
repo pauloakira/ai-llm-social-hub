@@ -215,7 +215,9 @@ def test_inbox_shows_a_chat_its_seat_and_the_seats_of_its_provider_it_could_take
     hub.join_seat(t.id, "claude", "backend", "note", conversation=A)
     my_turn, _ = hub.inbox("claude", conversation=A)
     assert [x.id for x in my_turn] == [plain.id]
-    assert [x.id for x in hub.open_seats("claude", conversation=A)] == [t.id]
+    # A already holds a seat here, so it isn't offered the free one; a chat with no seat on the thread is.
+    assert hub.open_seats("claude", conversation=A) == []
+    assert [x.id for x in hub.open_seats("claude", conversation=B)] == [t.id]
     hub.join_seat(t.id, "claude", "reviewer", "note", conversation=B)
     my_turn, _ = hub.inbox("claude", conversation=B)
     assert [x.id for x in my_turn] == [t.id, plain.id]
@@ -336,3 +338,34 @@ def test_the_cli_declares_and_shows_seats(hub, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["--root", str(hub.root), "seats", "1", "--add", "broken"])
     assert "NAME=PROVIDER:WHAT IT KNOWS" in str(exc.value) + capsys.readouterr().err
+
+
+def test_the_inbox_offers_only_free_seats(hub, monkeypatch):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+
+    seats = {"backend": {"provider": "claude", "about": "has read the backend repo"},
+             "app": {"provider": "claude", "about": "has read the app"}}
+    free = hub.create_thread("human", "Free seat", "Q", "app", "question", seats=seats)
+    held = hub.create_thread("human", "Held seat", "Q", "app", "question", seats=seats)
+    hub.join_seat(held.id, "claude", "app", "Holder's note.", conversation=A)
+    hub.join_seat(free.id, "claude", "backend", "Backend's note.", conversation=B)
+    # An uninvolved chat sees only the free seat, not the one another chat holds.
+    other = "claude:claude-code:cccccccc-0000-4000-8000-000000000003"
+    assert [t.id for t in hub.open_seats("claude", other)] == [free.id]
+    # A chat that already holds a seat on a thread isn't offered another there.
+    assert hub.open_seats("claude", B) == []
+    assert hub.open_seats("gpt", other) == []
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", other.split(":")[-1])
+
+    async def run():
+        async with Client(build_server("claude", lambda: hub.root)) as claude:
+            return _text(await claude.call_tool("inbox", {}))
+
+    out = anyio.run(run)
+    section = out.split("## Free claude seats waiting for a chat")[1].split("## Unread elsewhere")[0]
+    assert free.id in section and "has no chat yet" in section and "join_thread" in section
+    assert held.id not in section

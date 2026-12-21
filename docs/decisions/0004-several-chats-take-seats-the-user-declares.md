@@ -34,7 +34,7 @@ The question was how to let several chats of one app take part, each known for w
 5. **One turn at a time and one turn budget per thread.** Turn, follow-up and revision checks compare seats.
 6. **Read positions follow the conversation,** with the seat (or the app) as fallback where the app gives no ID. A chat that takes over a seat sees the whole thread.
 7. **The conversation ID is read on every call,** never once per server process.
-8. **A new chat may take over a held seat.** The thread notes the seat, the time and the post; the chat stays anonymous.
+8. **A new chat may take over a held seat, when the human asks it to.** The inbox offers only free seats. The thread notes the seat, the time and the post; the chat stays anonymous.
 9. **Runs drive only plain Claude and GPT.** When the turn is with a seat, a run stops and says so.
 
 ### Consequences

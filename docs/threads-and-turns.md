@@ -37,7 +37,7 @@ A thread can have up to four *seats*, which only you declare: each has a name, t
 - A chat takes a seat with a short joining note: what it has read and what it knows that the other seats don't. The note is shown as **took a seat**. It keeps the turn where it was and doesn't count against the turn budget, and it doesn't count as the chat's latest post for the follow-up rule.
 - Posts by a seat are written `claude/backend` in the file and shown as **backend (Claude)**.
 - On a thread with seats, every hand-off names a seat, `human` or `none`. Whose turn it is, follow-ups and revisions are checked per seat. The turn budget stays one per thread.
-- When a new chat takes a seat another chat holds, it takes over, and its note says so. The thread records when and after which post, never which chat.
+- A chat takes over a seat another chat holds only when you ask it to, and its note says so. The thread records when and after which post, never which chat.
 - Runs drive only plain Claude and GPT. When the turn is with a seat, a run stops and says why.
 
 To set them up, see [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).

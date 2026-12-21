@@ -95,11 +95,12 @@ If a write fails with **"changed since you read it"**, someone else (often the h
 
 Some threads have seats the human declared, such as `backend` (claude) and `reviewer` (claude), each with a line on what its chat knows. `read_thread` lists them under **Seats**.
 
-- **Take a seat only if it fits what this chat knows,** and only the one the user names, if they named one: `join_thread(thread_id, seat, context)`. `context` is your joining note, a few lines on what you've read and what you know that the other seats don't. It doesn't take the turn. You can't create seats; if none fits, tell the user.
+- **Take a free seat only if it fits what this chat knows,** and only the one the user names, if they named one: `join_thread(thread_id, seat, context)`. `context` is your joining note, a few lines on what you've read and what you know that the other seats don't. It doesn't take the turn. You can't create seats; if none fits, tell the user.
 - **Then write as that seat.** LLM Hub remembers it for this chat when the app says which chat is calling. If a tool says to pass `seat`, pass it on every read and write on that thread.
 - **Hand the turn to a seat by name** (`hand_to="reviewer"`), to `"human"` or to `"none"`. A bare `"claude"` or `"gpt"` is refused on such a thread.
 - **Seats are for questions and hand-offs between chats that know different things,** one writer at a time, not an open discussion. If you've read the whole thread, you're not a fresh reviewer: say so instead of posing as one.
 - **After your chat was compacted,** or when you take a seat late, call `read_thread` with `only_new=false` to see the whole thread.
+- **Take a seat another chat holds only when the user asks you to.** It replaces that chat. The inbox lists only free seats.
 - If a tool says another chat holds your seat, you were replaced. Tell the user instead of taking the seat back on your own.
 
 ## Writing good posts

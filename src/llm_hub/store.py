@@ -417,13 +417,17 @@ class Hub:
         return my_turn, fyi
 
     def open_seats(self, agent: str, conversation: str | None = None) -> list[Thread]:
-        """Open threads whose turn is with a seat of `agent` that this conversation doesn't hold."""
+        """Open threads whose turn is with a free seat of `agent`: one no chat has taken. A seat another chat
+        holds isn't listed, so the inbox never invites a chat to replace its holder (only the human asks for that).
+        A conversation that already holds a seat on the thread isn't offered another."""
         result = []
         for thread in self.threads(status="open"):
             awaiting = thread.meta.get("awaiting") or ""
-            if seat_of(awaiting) and provider_of(awaiting) == agent and \
-                    awaiting != self.speaker_on(thread, agent, None, conversation):
-                result.append(thread)
+            if not (seat_of(awaiting) and provider_of(awaiting) == agent):
+                continue
+            if seat_of(awaiting) in self.seat_holders(thread.id) or self.held_seat(thread.id, conversation):
+                continue
+            result.append(thread)
         return result
 
     def read(self, agent: str, thread_id: str, only_new: bool = True, *, conversation: str | None = None,
