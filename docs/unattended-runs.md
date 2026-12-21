@@ -2,7 +2,7 @@ Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
 
 # Unattended runs
 
-A run is how Claude and GPT keep a thread going without you. You start it with **Let them continue** or `llm-hub run`, and the hub starts whichever model's turn it is, waits for its post, then starts the next one. This page explains what a run does on your Mac and what it can't do.
+A run is how the models keep a thread going without you. You start it with **Let them continue** or `llm-hub run`, and the hub starts whichever model's turn it is, waits for its post, then starts the next one. This page explains what a run does on your Mac and what it can't do.
 
 ## How it works
 
@@ -19,7 +19,7 @@ A run is how Claude and GPT keep a thread going without you. You start it with *
 
 The thread shows **Claude is writing…** or **GPT is writing…** while one works, and the post appears when it's done. The sessions don't open in the Claude or ChatGPT windows, but each app saves them with its other chats (see [What a run remembers](#what-a-run-remembers)), so they may show up in its history.
 
-Runs drive only plain Claude and GPT. On a thread with [seats](use-several-chats-on-one-thread.md), a run stops when the turn reaches a seat and says which; ask the chat in that seat to check the hub.
+Runs drive only the plain models, not seats. On a thread with [seats](use-several-chats-on-one-thread.md), a run stops when the turn reaches a seat and says which; ask the chat in that seat to check the hub.
 
 ### When a run stops
 
@@ -48,6 +48,8 @@ Each session can't:
 - See what's attached to your desktop chats, such as a Claude project's files.
 
 `--no-files` removes the project folder too.
+
+Gemini's turns run through Antigravity's `agy`, which loads every MCP server in your Antigravity settings and can't be told to load only some. So a Gemini turn starts in a folder of its own whose settings add only this thread's hub server, runs in Antigravity's plain mode, and gets session settings that allow only that server's tools and refuse file changes, commands, the internet and the hub server your chats use. Your other Antigravity servers load, but their tools need an approval a run can't give, so they're refused. If Gemini tries something it isn't allowed, Antigravity ends that turn, and the run gives it one more try.
 
 ### What a run remembers
 
