@@ -239,3 +239,51 @@ def test_threads_without_rounds_are_unchanged(hub):
     assert "round" not in t.meta and "last_round" not in t.meta and post.hand_to == "gpt" and notes == []
     assert not re.search(r"round", t.path.read_text())
     assert json.loads(json.dumps(t.meta))["participants"] == ["human", "claude", "gpt"]
+
+
+# ---------- through the hub's tools ----------
+
+def test_a_round_through_the_tools(hub):
+    import anyio
+    from mcp import Client
+
+    from llm_hub.server import build_server
+
+    def text(result) -> str:
+        return "\n".join(c.text for c in result.content)
+
+    async def run():
+        async with Client(build_server("claude", lambda: hub.root)) as claude, \
+                Client(build_server("gpt", lambda: hub.root)) as gpt, \
+                Client(build_server("gemini", lambda: hub.root)) as gemini:
+            t = hub.create_thread("human", "Cache plan", "Plan it.", "gpt", "question")
+            out = text(await gpt.call_tool("reply", {"thread_id": t.id, "body": "LRU, please review.",
+                                                     "hand_to": "claude+gemini", "type": "proposal",
+                                                     "expected_revision": 1}))
+            assert "The turn is with claude+gemini" in out
+            assert "review round for gpt: answer once" in text(await claude.call_tool("inbox", {}))
+            read = text(await claude.call_tool("read_thread", {"thread_id": t.id}))
+            assert "Your turn: your review" in read and "hand_to='gpt'" in read and "expected_revision=2" in read
+            out = text(await claude.call_tool("reply", {"thread_id": t.id, "body": "Fine. MANGO",
+                                                        "hand_to": "gemini", "expected_revision": 2}))
+            assert "posted when the round ends" in out and "was ignored" in out
+            # claude sees its own pending answer; gemini sees nothing of it, anywhere.
+            mine = text(await claude.call_tool("read_thread", {"thread_id": t.id, "only_new": False}))
+            assert "MANGO" in mine and "You've answered in this round" in mine
+            for call, args in (("read_thread", {"thread_id": t.id, "only_new": False}), ("inbox", {}),
+                               ("list_threads", {})):
+                assert "MANGO" not in text(await gemini.call_tool(call, args))
+            assert text(await gemini.call_tool("search", {"query": "MANGO"})) == "No matches for 'MANGO'."
+            assert "MANGO" not in text(await gpt.call_tool("read_thread", {"thread_id": t.id}))
+            waiting = text(await gpt.call_tool("read_thread", {"thread_id": t.id}))
+            assert "Not your turn: a review round is open" in waiting
+            busy = await gpt.call_tool("update_summary", {"thread_id": t.id, "summary": "- x", "expected_revision": 2})
+            assert busy.is_error and "Wait for their answers" in text(busy)
+            out = text(await gemini.call_tool("reply", {"thread_id": t.id, "body": "Redis.", "hand_to": "gpt",
+                                                        "expected_revision": 2}))
+            assert "Posted P-004" in out and "The turn is with gpt" in out and "Everyone answered" in out
+            read = text(await gpt.call_tool("read_thread", {"thread_id": t.id}))
+            assert "MANGO" in read and "Redis." in read and "Last review round (P-002" in read
+            assert "**Your turn.**" in read
+
+    anyio.run(run)
