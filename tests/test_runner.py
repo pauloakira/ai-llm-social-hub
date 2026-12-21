@@ -48,6 +48,11 @@ FAKE_TURN = textwrap.dedent("""
         print("Prompt is too long")
     if mode == "resolve-at-4" and len(t.posts) >= 4:
         h.resolve(me, tid, "Done: we agree.", expected_revision=t.revision)
+    elif mode == "round":  # open a review round, then hand the answers to the human
+        if t.meta.get("last_round"):
+            h.reply(me, tid, "Decided, see the reviews.", "human", "decision", expected_revision=t.revision)
+        else:
+            h.reply(me, tid, "Please review this plan.", "gpt+gemini", "proposal", expected_revision=t.revision)
     elif mode == "ask-human":
         h.reply(me, tid, "Which option do you prefer?", "human", "question", expected_revision=t.revision)
     else:
@@ -585,3 +590,44 @@ def test_a_run_does_not_take_a_seats_turn(hub):
     with pytest.raises(HubError, match="with the backend seat \\(Claude\\). Runs drive only plain Claude, GPT and Gemini"):
         runner.preflight(hub.root, tid, {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")})
     assert runner.seat_turn(tid, "gpt/data").startswith(f"The turn on {tid} is with the data seat (GPT).")
+
+
+# ---------- review rounds ----------
+
+def test_a_run_takes_a_rounds_agents_one_after_the_other_then_the_asker(hub):
+    tid = start_thread(hub, to="claude")
+    agents = {"claude": FakeAgent("claude", hub.root, "round"), "gpt": FakeAgent("gpt", hub.root),
+              "gemini": FakeAgent("gemini", hub.root)}
+    state = runner.run(hub.root, tid, 10, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    thread = hub.get(tid)
+    assert [p.author for p in thread.posts] == ["human", "claude", "gpt", "gemini", "claude"]
+    assert thread.posts[1].hand_to == "gpt+gemini" and thread.posts[3].hand_to == "claude"
+    assert state.status == "done" and state.posts == 4 and thread.meta["awaiting"] == "human"
+    assert "review round" in agents["gpt"].prompts[0] and "hand_to='claude'" in agents["gemini"].prompts[0]
+    # The reviews' output stays out of the project's run log.
+    log = runner.log_path(hub.root, tid).read_text()
+    assert "review turn; its output is kept outside the project" in log
+    assert runner.round_log(hub, tid).is_file() and hub.root.parent not in runner.round_log(hub, tid).parents
+
+
+def test_a_run_stops_at_a_round_participant_it_cant_take_and_keeps_the_round(hub):
+    tid = start_thread(hub, to="claude")
+    agents = {"claude": FakeAgent("claude", hub.root, "round"), "gpt": FakeAgent("gpt", hub.root),
+              "gemini": runner.AgyAgent("gemini", None)}
+    state = runner.run(hub.root, tid, 10, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+    thread = hub.get(tid)
+    assert state.status == "failed" and "still waits for Gemini" in state.reason and "isn't installed" in state.reason
+    assert thread.round is not None and hub.round_status(thread)["answered"] == ["gpt"]
+    assert [p.author for p in thread.posts] == ["human", "claude"]  # gpt's answer is still hidden
+    # Starting again goes straight to the same reason.
+    with pytest.raises(HubError, match="still waits for Gemini"):
+        runner.preflight(hub.root, tid, agents)
+
+
+def test_a_round_of_seats_isnt_run(hub):
+    t = hub.create_thread("human", "Seated", "Review.", "web+data", "question",
+                          seats={"web": {"provider": "claude", "about": "read the web app"},
+                                 "data": {"provider": "gpt", "about": "read the pipeline"}})
+    agents = {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")}
+    with pytest.raises(HubError, match="still waits for web .*the web seat.*data"):
+        runner.preflight(hub.root, t.id, agents)

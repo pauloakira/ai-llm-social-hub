@@ -59,7 +59,7 @@ CONTEXT_ERRORS = ("Prompt is too long", "context_length_exceeded", "ran out of r
 
 PROMPT = """It's your turn ({agent}) on LLM Hub thread {thread}. You are running unattended: nobody reads this session, \
 so if you need something from the human, ask in the thread and hand the turn to human.
-{memory}{background}
+{memory}{background}{round}
 1. {read_briefs}Call read_thread('{thread}').
 2. {files}
 3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to another agent, or to \
@@ -71,6 +71,10 @@ This run allows about {left} more agent posts. Don't pad the thread: when the go
 FILES_ON = ("The project is your working directory ({repo}). You can read its files (read-only) to check claims "
             "yourself instead of asking for excerpts. You can't edit files, run builds or use the internet.")
 FILES_OFF = "You only have the thread: you can't read the project's files."
+ROUND_TURN = ("\nThis turn is your review in a review round: {asker} asked {asked} to review {question}. Give your own, "
+              "independent review in exactly one reply (hand_to='{asker}'). You can't see the other reviews and they "
+              "can't see yours until all are in; then the turn goes back to {asker}, who decides. Don't update the "
+              "summary or context, propose a work order or resolve the thread in this turn.\n")
 READ_BRIEFS = "Read the briefs listed above first (they may have changed since your last turn). "
 RESUMED = ("\nYou took earlier turns on this thread in this session, so you may remember what you read and worked out "
            "then. The thread may have changed since: still read it again and go by what it says now.\n")
@@ -778,6 +782,16 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
     if thread.meta["status"] != "open":
         raise HubError(f"{tid} is closed. Reply to reopen it first.")
     awaiting = thread.meta["awaiting"]
+    if status := hub.round_status(thread):
+        # A review round: the run takes the plain agents that haven't answered; it can't start if none of them can.
+        stuck = round_blockers(status, agents, set(), {})
+        runnable = [a for a in status["pending"] if a not in stuck]
+        if not runnable:
+            raise HubError(round_stuck(tid, status, stuck))
+        for name in sorted(a for a in hub.agents if a in agents and not getattr(agents[a], "optional", False)):
+            if problem := agents[name].login_problem():
+                raise HubError(problem)
+        return hub, tid
     if seat_of(awaiting):
         raise HubError(seat_turn(tid, awaiting))
     if awaiting not in agents:
@@ -792,6 +806,37 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         if problem := agents[name].login_problem():
             raise HubError(problem)
     return hub, tid
+
+
+def round_blockers(status: dict, agents: dict[str, Agent], checked: set, known: dict[str, str]) -> dict[str, str]:
+    """{participant: why a run can't take its answer} for the round's pending participants: seats are for chats, and
+    an agent may be missing or (an optional one) unable to run. `known` keeps reasons found earlier in the run, and
+    `checked` the optional agents already checked, so each is checked once."""
+    stuck = dict(known)
+    for name in status["pending"]:
+        if name in stuck:
+            continue
+        agent = agents.get(name)
+        if seat_of(name):
+            stuck[name] = f"the {seat_of(name)} seat ({display(provider_of(name))}): ask the chat in that seat to " \
+                          "check the hub"
+        elif agent is None:
+            stuck[name] = f"there's no way to run {name} here"
+        elif getattr(agent, "optional", False):
+            if name not in checked:
+                checked.add(name)
+                if problem := agent.login_problem():
+                    stuck[name] = f"{display(name)} can't take it: {problem}"
+        elif not agent.exe:
+            stuck[name] = f"there's no way to run {name} here"
+    return stuck
+
+
+def round_stuck(tid: str, status: dict, stuck: dict[str, str]) -> str:
+    waiting = "; ".join(f"{display(n) if not seat_of(n) else seat_of(n)} ({why})" for n, why in stuck.items()
+                        if n in status["pending"])
+    return (f"The review round on {tid} ({status['question']}) still waits for {waiting}. The round stays open; the "
+            "answers so far are kept.")
 
 
 def seat_turn(tid: str, awaiting: str) -> str:
@@ -863,6 +908,7 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
     update()
     failures = 0
     checked = {hub.get(tid).meta["awaiting"]}  # preflight checked the first agent; optional ones are checked on reaching them
+    stuck: dict[str, str] = {}  # round participants this run can't take, and why
     try:
         with log.open("a") as out:
             out.write(f"\n=== run started {time.strftime('%Y-%m-%d %H:%M:%S')} · up to {max_turns} agent posts ===\n")
@@ -884,6 +930,14 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     return finish("done", f"{display(last)} handed it to you.")
                 if awaiting == NOBODY:
                     return finish("done", "Nothing is pending.")
+                status = hub.round_status(t)
+                if status:  # a review round: take the next participant this run can, one after the other
+                    stuck = round_blockers(status, agents, checked, stuck)
+                    runnable = [a for a in status["pending"] if a not in stuck]
+                    if not runnable:
+                        only_seats = all(seat_of(n) for n in status["pending"])
+                        return finish("done" if only_seats else "failed", round_stuck(tid, status, stuck))
+                    awaiting = runnable[0]
                 if seat_of(awaiting):
                     return finish("done", seat_turn(tid, awaiting))
                 agent = agents.get(awaiting)
@@ -907,7 +961,9 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                                        files=(FILES_ON if files else FILES_OFF).format(repo=hub.root.parent),
                                        memory=RESUMED if session and session.resume else "",
                                        background=(about := background(hub, tid, files)),
-                                       read_briefs=READ_BRIEFS if about and files else "")
+                                       read_briefs=READ_BRIEFS if about and files else "",
+                                       round=ROUND_TURN.format(asker=status["asker"], asked=", ".join(status["asked"]),
+                                                               question=status["question"]) if status else "")
                 mcp_cmd = [mcp_command, "--root", str(hub.root), "serve", "--agent", awaiting, "--thread", tid]
                 update(agent=awaiting)
                 how = f" · resuming session {session.id}" if session and session.resume else ""
@@ -929,16 +985,27 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     output += f"\n[llm-hub] {awaiting} took longer than {turn_timeout:.0f}s and was stopped.\n"
                 child.clear()
                 update(agent_pgid=0)
-                out.write(output or "")
+                if status:
+                    # A review's output may repeat the review, and this log is in the project, where the next
+                    # reviewer's run can read it: keep it with the round's answers, outside the project.
+                    private = round_log(hub, tid)
+                    with private.open("a") as held:
+                        held.write(f"\n--- {awaiting} · {time.strftime('%H:%M:%S')} ---\n{output or ''}")
+                    out.write(f"[llm-hub] {awaiting}'s review turn; its output is kept outside the project until the "
+                              f"round ends: {private}\n")
+                else:
+                    out.write(output or "")
                 out.flush()
 
                 after = hub.get(tid)
                 mine = [p for p in after.posts[before:] if p.author == awaiting]
-                if mine or after.meta["status"] != "open":
+                after_round = hub.round_status(after)
+                answered = bool(status) and (not after_round or awaiting in after_round["answered"])
+                if mine or answered or after.meta["status"] != "open":
                     failures = 0
                     if session:
                         remember(sessions, agent, files, session, output, session_dir, out)
-                    update(posts=state.posts + len(mine), agent=None)
+                    update(posts=state.posts + (len(mine) or int(answered)), agent=None)
                     continue
                 if stopping[0]:
                     continue
@@ -964,6 +1031,13 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
         if child:  # never leave an agent running behind a run that ended (a crash, Ctrl-C)
             kill_group(child[0].pid, grace=1.0)
             state.agent_pgid = 0
+
+
+def round_log(hub: Hub, tid: str) -> Path:
+    """Where a run keeps the output of review turns: beside the round's answers, outside the project."""
+    path = hub._round_path(tid).with_suffix(".log")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def background(hub: Hub, tid: str, files: bool) -> str:
