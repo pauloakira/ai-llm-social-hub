@@ -1,11 +1,15 @@
 """`llm-hub run`: let the agents take turns on a thread by themselves, so nobody has to tell each app "check the hub".
 
-The desktop apps can't be scripted, so each turn runs the agent headless: `claude -p` for claude, `codex exec` for gpt.
+The desktop apps can't be scripted, so each turn runs the agent headless: `claude -p` for claude, `codex exec` for gpt,
+`agy -p` (Antigravity's CLI) for gemini.
 Each session gets only the thread-scoped hub server (`serve --thread`: read_thread, reply, update_summary, resolve)
 and, optionally, read-only access to the hub's project folder and nothing else on disk: Claude's Read/Grep/Glob are
 left to its default rule (the working directory only; anything else is denied unattended), and Codex runs under a
-permissions profile that can read only the project and system files. Neither gets the user's settings, other MCP
-servers, or environment variables beyond what it needs to start and sign in. It runs until an agent hands the turn
+permissions profile that can read only the project and system files. Antigravity can't be told to load only some MCP
+servers, so `agy` gets the thread-scoped server under its own name in a workspace of its own (the project is added to
+it), runs in its plain mode, where anything outside the workspace needs an approval nobody can give, and gets session
+settings that allow only that server's tools and deny the hub server registered for chats, writes, commands and the
+web. None gets the user's other MCP servers' tools or environment variables beyond what it needs to start and sign in. It runs until an agent hands the turn
 to the human or closes the thread, the turn budget runs out, an agent fails to post twice in a row, or someone stops
 the run.
 
@@ -22,6 +26,7 @@ by a fresh one, never failing the run, and a session is retired after `memory_tu
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -44,7 +49,8 @@ TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
 MEMORY_TURNS = 6  # turns one agent session may take before a fresh one starts (hub.yaml `memory_turns`; 0 = off)
 HUB_TOOLS = ("read_thread", "reply", "update_summary", "update_context", "propose_order", "resolve")
 READ_TOOLS = ("Read", "Grep", "Glob")
-AUTH_ERRORS = ("Not logged in", "Please run /login", "Failed to authenticate", "OAuth session expired", "401 Unauthorized")
+AUTH_ERRORS = ("Not logged in", "Please run /login", "Failed to authenticate", "OAuth session expired", "401 Unauthorized",
+               "authentication required")
 # A session that has grown too big for the model: retire it so the next turn starts fresh.
 # Kept to the CLIs' exact error texts: a thread that merely talks about context windows mustn't trigger it.
 CONTEXT_ERRORS = ("Prompt is too long", "context_length_exceeded", "ran out of room in the model's context window")
@@ -54,7 +60,7 @@ so if you need something from the human, ask in the thread and hand the turn to 
 {memory}{background}
 1. {read_briefs}Call read_thread('{thread}').
 2. {files}
-3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to the other agent, or to \
+3. Take your turn by the hub rules: optionally update_summary, then exactly one reply (hand_to another agent, or to \
 human when you need a decision or information only the human has), or resolve when the thread's goal is met.
 4. Stop after posting. Nobody reads your final message here.
 
@@ -79,6 +85,7 @@ BASE_PREFIXES = ("LC_", "LLM_HUB_")
 CLAUDE_PREFIXES = ("ANTHROPIC_", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_", "AWS_", "CLOUD_ML_REGION", "VERTEX_REGION_",
                    "GOOGLE_APPLICATION_CREDENTIALS")
 CODEX_PREFIXES = ("OPENAI_", "CODEX_")
+AGY_PREFIXES = ("GEMINI_", "GOOGLE_CLOUD_", "GOOGLE_APPLICATION_CREDENTIALS", "ANTIGRAVITY_")
 # A host Claude Code session's variables, which must not leak into the agents (see agent_env).
 SESSION_VARS = ("ANTHROPIC_BASE_URL",)
 
@@ -168,6 +175,10 @@ class Agent:
 
     def workdir(self, repo: Path, files: bool) -> Path:
         """The folder the agent's session runs in (and is saved under)."""
+        return Path(repo)
+
+    def launch_dir(self, repo: Path, files: bool, mcp_cmd: list[str]) -> Path:
+        """The folder the turn's process starts in."""
         return Path(repo)
 
     def brief_command(self, workdir: Path, output: Path) -> list[str]:
@@ -308,6 +319,95 @@ class CodexAgent(Agent):
         return "Codex isn't signed in. Open ChatGPT desktop and sign in, then start again."
 
 
+RUN_SERVER = "llm-hub-run"  # the name a run's thread-scoped server has in agy, apart from the chats' `llm-hub`
+AGY_SESSION_ID = re.compile(r'"conversation_id"\s*:\s*"([0-9a-fA-F-]{36})"')
+
+
+def find_agy() -> str | None:
+    """`agy`, Antigravity's command-line tool."""
+    home = Path.home()
+    candidates = [os.environ.get("LLM_HUB_AGY"), shutil.which("agy"), str(home / ".local/bin/agy"),
+                  "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+    return next((c for c in candidates if _works(c, AGY_PREFIXES, "--version")), None)
+
+
+def agy_runs_dir() -> Path:
+    return Path(os.environ.get("LLM_HUB_HOME", "~/.llm-hub")).expanduser() / "agy-runs"
+
+
+class AgyAgent(Agent):
+    """Gemini through Antigravity's CLI. Antigravity loads every MCP server in the user's global config and offers
+    no flag to load only some, so a turn:
+    - starts in a folder of its own (one per hub and thread) whose `.agents/mcp_config.json` holds only the
+      thread-scoped hub server, named `llm-hub-run` so it can't be mistaken for the chats' `llm-hub`;
+    - adds the project to its workspace with --add-dir (only when it may read files);
+    - runs in Antigravity's plain mode ("agentMode": ""), where reading outside the workspace needs an approval,
+      which a headless turn can't get, so it's refused (the default "auto" mode would allow it);
+    - allows the scoped server's tools and denies the chats' `llm-hub` server, file writes, commands and the web;
+      every other MCP server's tools need an approval and are refused the same way;
+    - runs with an embedded language server (--no-server), so stopping the turn stops all of it.
+    The settings apply to the session only and are never saved. The user's model choice applies, or
+    LLM_HUB_GEMINI_MODEL."""
+
+    env_prefixes = AGY_PREFIXES
+    remembers = True
+    optional = True  # Antigravity is the third app: a Mac without it is fine
+
+    def settings(self) -> dict:
+        return {
+            "agentMode": "",
+            "toolPermission": "request-review",
+            "allowNonWorkspaceAccess": False,
+            "disableSlashCommands": True,
+            "permissions": {
+                "allow": [f"mcp({RUN_SERVER}/{tool})" for tool in HUB_TOOLS],
+                "deny": ["mcp(llm-hub/*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"],
+            },
+        }
+
+    def launch_dir(self, repo: Path, files: bool, mcp_cmd: list[str]) -> Path:
+        key = hashlib.sha1(json.dumps([str(repo), files, mcp_cmd]).encode()).hexdigest()[:16]
+        return agy_runs_dir() / key
+
+    def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
+                session: Session | None = None) -> list[str]:
+        workspace = self.launch_dir(repo, files, mcp_cmd)
+        config = workspace / ".agents" / "mcp_config.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"mcpServers": {RUN_SERVER: {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}},
+                                     indent=2))
+        cmd = [self.exe, "-p", prompt, "--no-server", "--output-format", "json",
+               "--settings", json.dumps(self.settings())]
+        if files:
+            cmd += ["--add-dir", str(repo)]
+        if model := os.environ.get("LLM_HUB_GEMINI_MODEL"):
+            cmd += ["--model", model]
+        if session is not None and session.resume:
+            cmd += ["--conversation", session.id]
+        return cmd
+
+    def session_id(self, output: str, session: Session) -> str | None:
+        """agy picks a new conversation's ID itself and reports it in its JSON result."""
+        if session.resume:
+            return session.id
+        found = AGY_SESSION_ID.findall(output or "")
+        return found[-1] if found else None
+
+    def brief_command(self, workdir: Path, output: Path) -> list[str]:
+        raise NotImplementedError("Antigravity's saved conversations aren't summarized yet.")
+
+    def login_problem(self) -> str | None:
+        if not self.exe:
+            return ("Antigravity's command-line tool (agy) isn't installed. Install it from Antigravity, then run "
+                    "`agy login` in Terminal.")
+        try:
+            if subprocess.run([self.exe, "models"], capture_output=True, timeout=60, env=self.env()).returncode == 0:
+                return None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return "Antigravity isn't signed in. Open Terminal, run `agy login` once, then start again."
+
+
 def codex_model_settings() -> dict[str, str]:
     try:
         config = tomllib.loads((Path.home() / ".codex" / "config.toml").read_text())
@@ -317,7 +417,8 @@ def codex_model_settings() -> dict[str, str]:
 
 
 def default_agents() -> dict[str, Agent]:
-    return {"claude": ClaudeAgent("claude", find_claude()), "gpt": CodexAgent("gpt", find_codex())}
+    return {"claude": ClaudeAgent("claude", find_claude()), "gpt": CodexAgent("gpt", find_codex()),
+            "gemini": AgyAgent("gemini", find_agy())}
 
 
 # ---------- run state ----------
@@ -601,7 +702,9 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         raise HubError(seat_turn(tid, awaiting))
     if awaiting not in agents:
         who = "your" if awaiting == HUMAN else "nobody's" if awaiting == NOBODY else f"{awaiting}'s"
-        raise HubError(f"It's {who} turn on {tid}. Post and hand the turn to Claude or GPT first.")
+        names = [display(a) for a in hub.agents if a in agents]
+        listed = " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 2 else names) or "an agent"
+        raise HubError(f"It's {who} turn on {tid}. Post and hand the turn to {listed} first.")
     for name in sorted(a for a in hub.agents if a in agents):
         if problem := agents[name].login_problem():
             raise HubError(problem)
@@ -611,7 +714,7 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
 def seat_turn(tid: str, awaiting: str) -> str:
     """Why a run doesn't take a seat's turn: seats are for chats, each knowing something of its own."""
     return (f"The turn on {tid} is with the {seat_of(awaiting)} seat ({display(provider_of(awaiting))}). Runs drive "
-            "only plain Claude and GPT, not seats: ask the chat in that seat to check the hub.")
+            "only plain Claude, GPT and Gemini, not seats: ask the chat in that seat to check the hub.")
 
 
 def run(
@@ -723,7 +826,7 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                 out.write(f"\n--- {awaiting} · {time.strftime('%H:%M:%S')}{how} ---\n")
                 out.flush()
                 command = agent.command(prompt, mcp_cmd, hub.root.parent, files, session=session)
-                proc = subprocess.Popen(command, cwd=hub.root.parent,
+                proc = subprocess.Popen(command, cwd=agent.launch_dir(hub.root.parent, files, mcp_cmd),
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True, start_new_session=True, env=agent.env())
                 child[:] = [proc]

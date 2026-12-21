@@ -537,6 +537,6 @@ def test_extend_path_adds_tool_folders_after_the_users_own(tmp_path, monkeypatch
 def test_a_run_does_not_take_a_seats_turn(hub):
     seats = {"backend": {"provider": "claude", "about": "has read the backend repo"}}
     tid = hub.create_thread("human", "Seated", "Over to the backend chat", "backend", "question", seats=seats).id
-    with pytest.raises(HubError, match="with the backend seat \\(Claude\\). Runs drive only plain Claude and GPT"):
+    with pytest.raises(HubError, match="with the backend seat \\(Claude\\). Runs drive only plain Claude, GPT and Gemini"):
         runner.preflight(hub.root, tid, {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")})
     assert runner.seat_turn(tid, "gpt/data").startswith(f"The turn on {tid} is with the data seat (GPT).")

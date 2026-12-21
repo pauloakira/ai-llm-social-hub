@@ -163,3 +163,63 @@ def test_work_order_agents_cant_use_gemini_yet(tmp_path):
     text = "---\nname: web\ndescription: Fixes the web app.\nmodel: gemini\n---\nDo the work.\n"
     with pytest.raises(HubError, match="Gemini \\(Antigravity\\) can't run work orders yet"):
         parse_agent(text, tmp_path / "web.md")
+
+
+# ---------- runs ----------
+
+def test_agy_turn_command_is_scoped_and_locked_down(tmp_path, monkeypatch):
+    from llm_hub.runner import RUN_SERVER, AgyAgent, Session
+
+    monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("LLM_HUB_GEMINI_MODEL", raising=False)
+    agent = AgyAgent("gemini", "/bin/agy")
+    repo = tmp_path / "repo"
+    mcp_cmd = ["/opt/llm-hub", "--root", str(repo / "llm-hub"), "serve", "--agent", "gemini", "--thread", "T-0007"]
+    cmd = agent.command("Your turn.", mcp_cmd, repo, files=True, session=Session(None))
+    workspace = agent.launch_dir(repo, True, mcp_cmd)
+    assert workspace != repo and workspace.parent == tmp_path / "home" / "agy-runs"
+    config = json.loads((workspace / ".agents" / "mcp_config.json").read_text())
+    assert config == {"mcpServers": {RUN_SERVER: {"command": "/opt/llm-hub", "args": mcp_cmd[1:]}}}
+    assert cmd[:3] == ["/bin/agy", "-p", "Your turn."] and "--no-server" in cmd
+    assert cmd[cmd.index("--add-dir") + 1] == str(repo) and "--conversation" not in cmd and "--model" not in cmd
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["agentMode"] == "" and settings["allowNonWorkspaceAccess"] is False
+    assert sorted(settings["permissions"]["allow"]) == sorted(
+        f"mcp(llm-hub-run/{t})" for t in ("read_thread", "reply", "update_summary", "update_context", "propose_order",
+                                          "resolve"))
+    assert set(settings["permissions"]["deny"]) == {"mcp(llm-hub/*)", "write_file(*)", "command(*)", "read_url(*)",
+                                                     "execute_url(*)"}
+
+    # No files: no project in the workspace; another thread gets a workspace of its own; resuming; a chosen model.
+    monkeypatch.setenv("LLM_HUB_GEMINI_MODEL", "gemini-4-hydrogen-low")
+    other = [*mcp_cmd[:-1], "T-0008"]
+    cmd = agent.command("Your turn.", other, repo, files=False, session=Session("c0ffee00-0000-4000-8000-000000000001", True))
+    assert "--add-dir" not in cmd and agent.launch_dir(repo, False, other) != workspace
+    assert cmd[cmd.index("--conversation") + 1] == "c0ffee00-0000-4000-8000-000000000001"
+    assert cmd[cmd.index("--model") + 1] == "gemini-4-hydrogen-low"
+
+
+def test_agy_conversation_id_comes_from_its_json_result():
+    from llm_hub.runner import AgyAgent, Session
+
+    agent = AgyAgent("gemini", "/bin/agy")
+    output = ('some log line\n{"conversation_id":"edbea227-8e74-4cbd-8013-4db8b6c14823","status":"SUCCESS",'
+              '"response":"done"}\n')
+    assert agent.session_id(output, Session(None)) == "edbea227-8e74-4cbd-8013-4db8b6c14823"
+    assert agent.session_id("crashed", Session(None)) is None
+    assert agent.session_id("", Session("x", resume=True)) == "x"
+
+
+def test_runs_name_three_agents(tmp_path):
+    from llm_hub import runner
+
+    class Fake(runner.Agent):
+        def login_problem(self):
+            return None
+
+    hub = Hub.init(tmp_path / "llm-hub")
+    t = hub.create_thread("human", "Mine", "Q", "none", "question")
+    agents = {name: Fake(name, "/bin/true") for name in ("claude", "gpt", "gemini")}
+    with pytest.raises(HubError, match="nobody.s turn .* hand the turn to Claude, GPT or Gemini first"):
+        runner.preflight(hub.root, t.id, agents)
+    assert runner.display("gemini") == "Gemini"
