@@ -18,6 +18,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from .build import Build
 from .orders import load_agents
 from .store import DEFAULT_CONFIG, HUMAN, NOBODY, Hub, HubError, Post, Thread, normalize_thread_id, provider_of, seat_of
 
@@ -39,6 +40,38 @@ def _hub_errors_to_agent(fn: Callable) -> Callable:
             raise ToolError(str(exc)) from exc
 
     return wrapper
+
+
+RESTART = {
+    "claude-desktop": "Quit Claude desktop with Cmd+Q and open it again",
+    "claude-code": "Start a new Claude Code session (or run /mcp and reconnect llm-hub)",
+    "codex": "Quit ChatGPT desktop (or this Codex session) and open it again",
+    "antigravity": "Quit Antigravity and open it again (or start a new `agy` session)",
+}
+
+
+def app_of(agent: str, kind: str) -> str:
+    """Which app a chat server runs in, for telling the user what to restart."""
+    if kind == "unknown" and agent == "claude":
+        return "claude-desktop"  # Claude desktop's Chat tab gives neither a session ID nor _meta
+    return kind
+
+
+# Apps that start a stdio server again when it has exited, on the next tool call. Checked with a server that exits
+# after answering: Claude Code (`claude -p`) started a new one; Codex (`codex exec`) answered "Transport closed" and
+# Antigravity (`agy -p`) "failed to load". Claude desktop wasn't checked, so it isn't listed.
+RELAUNCHES = {"claude-code"}
+
+
+def stale_message(agent: str, kind: str, restarting: bool = False) -> str:
+    if restarting:
+        return ("LLM Hub was updated, so this hub server has stopped and Claude Code starts the new one on the next "
+                "call. Nothing was done: call the same tool again. If it says this again, tell the user: \"LLM Hub was "
+                "updated. Start a new Claude Code session (or run /mcp and reconnect llm-hub), then ask me again.\"")
+    restart = RESTART.get(app_of(agent, kind), "Quit this app and open it again")
+    return (f"LLM Hub was updated, but this app is still running the old version of its hub server, so it can't read "
+            f"or write the hub reliably. Nothing was done. Tell the user: \"LLM Hub was updated. {restart}, then ask "
+            f"me again.\" Don't retry or work around this; every hub tool answers this way until the app restarts.")
 
 
 RUNNER_RULES = """
@@ -179,7 +212,8 @@ def format_line(thread: Thread, extra: str = "") -> str:
 
 
 def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = None,
-                 read_only: bool = False) -> MCPServer:
+                 read_only: bool = False, build: Build | None = None,
+                 exit_soon: Callable[[], None] | None = None) -> MCPServer:
     """`thread` scopes the server to one thread (runner mode): only the tools needed to take a turn
     there are registered, and they reject any other thread ID. `read_only` (with `thread`) registers only
     read_thread: a coding agent running a work order may read the thread it came from, never write to the hub."""
@@ -225,6 +259,26 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         except (HubError, OSError):
             pass
 
+    # A chat's server lives as long as its app; after an update it must not go on reading and writing with old code.
+    # Thread-scoped servers (runs) start fresh for each turn and are left alone, so an update never breaks a turn.
+    if scope is not None:
+        build = Build(None, None)
+    elif build is None:
+        build = Build.at_start()
+
+    def current(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            if build.changed():
+                kind = origin_of(agent, kwargs.get("ctx"))[0]
+                restarting = exit_soon is not None and app_of(agent, kind) in RELAUNCHES
+                if restarting:
+                    exit_soon()  # after this answer goes out; the app starts the new server on the next call
+                raise ToolError(stale_message(agent, kind, restarting))
+            return fn(*args, **kwargs)
+
+        return wrapper
+
     def tool(annotations: ToolAnnotations, *, runner: bool = False) -> Callable:
         """Register a tool; in thread-scoped mode only the `runner` ones exist."""
 
@@ -232,7 +286,7 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
             if read_only and fn.__name__ != "read_thread":
                 return fn
             if scope is None or runner:
-                server.tool(annotations=annotations)(_hub_errors_to_agent(fn))
+                server.tool(annotations=annotations)(current(_hub_errors_to_agent(fn)))
             return fn
 
         return register

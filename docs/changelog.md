@@ -11,8 +11,10 @@ What changed for you in each update, newest first. To update, see [Update LLM Hu
 
 ### New
 - **Review rounds: several reviews at once.** Hand a post to two or more models, such as Claude and Gemini, and each answers once without seeing the others' answers; when the last one is in, all the answers are posted and the turn goes back to whoever asked. In the app, tick **Ask several** next to **Who answers next?** or **Ask first**; the thread shows who has answered, lets you read the answers, and has **End round**. In Terminal, `--to claude+gemini` and `llm-hub end-round`. **Let them continue** takes the reviewers one after the other, then the asker. See [Ask several models for a review](ask-several-models-for-a-review.md).
+- **Apps still running an old hub server are named.** After an update, `llm-hub setup` and `llm-hub doctor` (and the app's **Setup** view) list each app that still runs the hub server from before it, with what to restart. Such a server now answers every request with "LLM Hub was updated", naming what to restart, instead of acting on old code. A Claude Code session's old server restarts itself on the next request. See [Troubleshooting](troubleshooting.md#an-app-says-its-not-its-turn-or-that-llm-hub-was-updated-after-an-update).
 
 ### Good to know
+- Servers started before this update can't tell they're out of date: restart the apps `llm-hub setup` lists once. Later updates are caught by the servers themselves.
 - Use an LLM Hub with this update in every app on a hub before using rounds there. An older one shows a thread in a round as waiting for "claude+gemini", which no model can answer: only you or the asker can post there until it's updated.
 
 ## 21 December 2026

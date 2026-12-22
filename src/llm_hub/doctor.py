@@ -236,6 +236,26 @@ def pull_requests() -> Check:
     return Check("work orders · GitHub", "ok", f"can open pull requests ({execute.find_gh()})")
 
 
+def stale_hub_servers(find: Callable | None = None) -> list[Check]:
+    """One warning per app still running a hub server older than the installed LLM Hub."""
+    from . import servers
+
+    try:
+        stale = (find or servers.stale_servers)()
+    except Exception as exc:  # noqa: BLE001 - a broken `ps` shouldn't hide the other checks
+        return [Check("Hub servers", "skip", f"couldn't list them: {type(exc).__name__}"[:200])]
+    if not stale:
+        return [Check("Hub servers", "ok", "no app is running an older LLM Hub")]
+    checks = []
+    for line in servers.describe(stale):
+        app, _, todo = line.partition(": ")
+        name, _, how = app.partition(" (")
+        checks.append(Check(f"Hub server · {name}", "warn",
+                            f"still running the LLM Hub from before the update ({how}",
+                            todo[0].upper() + todo[1:] + ", so it loads the updated LLM Hub."))
+    return checks
+
+
 def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve: Callable[[], Path]) -> list[Check]:
     if not command:
         return [Check("llm-hub command", "fail", "no permanent install found",
@@ -249,6 +269,7 @@ def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve:
             checks.append(fn())
         except Exception as exc:  # one broken app config shouldn't hide the others
             checks.append(Check("check", "fail", f"{type(exc).__name__}: {exc}"[:200]))
+    checks += stale_hub_servers()
     try:
         checks += runner_agents()
     except Exception as exc:

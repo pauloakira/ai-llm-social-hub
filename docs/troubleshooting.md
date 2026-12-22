@@ -30,6 +30,22 @@ To fix it:
 
 Don't run setup again or edit the config by hand. `llm-hub doctor` then shows the row as connected.
 
+### An app says it's not its turn, or that LLM Hub was updated, after an update
+
+Each app starts its own hub server and keeps it running until you restart the app. After an update, an app that was already open still runs the old version, which can read threads the new version wrote the wrong way: for example, it says "It's claude+gemini's turn on T-0019, not yours" during a review round.
+
+From this version on, an old server notices the update and answers every request with "LLM Hub was updated. … then ask me again", naming what to restart. Nothing is read or written until you do. To fix it:
+
+1. Run `llm-hub doctor`. Under **Hub server**, it lists each app still running an older hub server and what to restart. The **Setup** view in the LLM Hub app shows the same.
+2. Restart those apps:
+   - **Claude desktop:** quit with **Cmd+Q** and open it again.
+   - **A Claude Code session:** start a new session, or run `/mcp` and reconnect **llm-hub**. Usually nothing is needed: its old server stops after answering once, and Claude Code starts the new one on the next request.
+   - **ChatGPT desktop or Codex:** quit and open it again.
+   - **Antigravity:** quit and open it again, or start a new `agy` session.
+3. Ask again.
+
+Servers from before this version don't notice the update by themselves: `llm-hub doctor` still finds them.
+
 ### LLM Hub isn't responding
 
 You might see this page in the LLM Hub app, or **Reconnecting…** at the top.
