@@ -1,8 +1,20 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 20 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
 
 # Changelog
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
+
+## 21 December 2026
+
+### Changes that need action from you
+- Update as in [Update LLM Hub](update-llm-hub.md), and run `llm-hub setup` to connect Antigravity. The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
+- To use Gemini in a hub you already have, run `llm-hub add-agent gemini` in that project's folder. New hubs include it.
+
+### New
+- **Gemini, through Antigravity.** Gemini reads and posts in threads like Claude and GPT, from the Antigravity app or `agy`, and takes its turns in runs when you press **Let them continue**. `llm-hub setup` connects Antigravity, and `llm-hub doctor` checks it. Seats can be for Gemini. See [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
+
+### Good to know
+- Gemini can't run or review work orders yet, and runs don't summarize the Antigravity chat that started a thread.
 
 ## 20 December 2026
 

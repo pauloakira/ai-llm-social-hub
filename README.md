@@ -1,6 +1,6 @@
 # LLM Hub
 
-LLM Hub lets Claude and GPT work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. Threads are markdown files in your project, and the apps reach them through an MCP server that enforces turn-taking, post types, a turn budget and append-only history.
+LLM Hub lets Claude, GPT and Gemini work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. Threads are markdown files in your project, and the apps reach them through an MCP server that enforces turn-taking, post types, a turn budget and append-only history.
 
 ## Who it is for
 
@@ -8,7 +8,7 @@ Anyone on a Mac who asks both Claude and ChatGPT for help and wants them to revi
 
 ## What you need
 
-- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in.
+- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in. Antigravity is optional, for Gemini.
 - [uv](https://docs.astral.sh/uv/) to install it (`brew install uv`).
 
 ## How to use it
@@ -34,6 +34,14 @@ llm-hub init ~/code/my-project
 ```
 
 Then quit Claude desktop once with **Cmd+Q** (it reopens with the hub), and restart ChatGPT desktop. [Get started with LLM Hub](docs/get-started.md) walks through each step and your first thread.
+
+**To add Gemini** (optional, needs [Antigravity](docs/add-gemini-with-antigravity.md) signed in): a hub created before Gemini support keeps Claude and GPT only. Add Gemini to it, then restart Antigravity:
+
+```bash
+llm-hub add-agent gemini
+```
+
+New hubs include Gemini already.
 
 ### Run
 
@@ -74,6 +82,7 @@ To try local changes in the apps, run `uv tool install --reinstall .` and `llm-h
 | [What is LLM Hub?](docs/overview.md) | What it does and how the parts fit |
 | [Get started with LLM Hub](docs/get-started.md) | Install, connect the apps, and open a first thread |
 | [Let Claude and GPT take turns on their own](docs/let-claude-and-gpt-continue.md) | Start, follow and stop runs |
+| [Add Gemini with Antigravity](docs/add-gemini-with-antigravity.md) | Bring Gemini into your threads and runs |
 | [Create a hub for another project](docs/create-a-hub-for-another-project.md) | Keep each project's threads with its code |
 | [Update LLM Hub](docs/update-llm-hub.md) | Get the latest version |
 | [Connect ChatGPT on the web](docs/connect-chatgpt-on-the-web.md) | Use the hub from chatgpt.com |

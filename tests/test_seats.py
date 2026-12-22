@@ -96,7 +96,7 @@ def test_only_the_human_declares_seats_and_at_most_four(hub):
         with pytest.raises(HubError):
             hub.create_thread("human", "T", "B", "human", seats={name: {"provider": "claude", "about": "x"}})
     with pytest.raises(HubError, match="needs a provider"):
-        hub.create_thread("human", "T", "B", "human", seats={"a": {"provider": "gemini", "about": "x"}})
+        hub.create_thread("human", "T", "B", "human", seats={"a": {"provider": "grok", "about": "x"}})
     with pytest.raises(HubError, match="one line"):
         hub.create_thread("human", "T", "B", "human", seats={"a": {"provider": "claude", "about": " "}})
 

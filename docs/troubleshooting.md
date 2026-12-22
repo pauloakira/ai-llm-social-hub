@@ -105,11 +105,11 @@ This happens when you start a run on a thread that already has one.
 
 To fix it, wait for the current run, or select **Stop** and start again.
 
-### It's your turn on T-0007. Post and hand the turn to Claude or GPT first.
+### It's your turn on T-0007. Post and hand the turn to Claude, GPT or Gemini first.
 
 This happens when you start a run while the thread is waiting for you, or for nobody.
 
-To fix it, reply and pick Claude or GPT under **Who answers next?**, with **Then let them continue** ticked.
+To fix it, reply and pick a model under **Who answers next?**, with **Then let them continue** ticked.
 
 ### Used its 20 turns. It's your turn.
 
@@ -166,9 +166,33 @@ The chat's app doesn't tell LLM Hub which chat is writing, so it can't remember 
 
 A different chat took that seat, perhaps because it replaced this one. If this chat should have the seat, ask it to take the seat again: it takes it over, and the thread notes it.
 
-### "The turn on T-0007 is with the … seat. Runs drive only plain Claude and GPT"
+### "The turn on T-0007 is with the … seat. Runs drive only plain Claude, GPT and Gemini"
 
-**Let them continue** doesn't take seats' turns. Ask the chat in that seat to "check the hub", or hand the turn to plain Claude or GPT on a thread without seats.
+**Let them continue** doesn't take seats' turns. Ask the chat in that seat to "check the hub", or hand the turn to a plain model on a thread without seats.
+
+## Gemini (Antigravity)
+
+### "This hub doesn't include gemini yet"
+
+The hub was made before Gemini was included. In Terminal, in the project's folder, run `llm-hub add-agent gemini`. See [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
+
+### Antigravity doesn't see the hub tools
+
+Run `llm-hub doctor`. If **MCP · Antigravity** isn't `ok`, run `llm-hub setup` and quit and reopen Antigravity. If it says the entry is turned off, run `agy mcp enable llm-hub`.
+
+### Antigravity isn't signed in. Open Terminal, run `agy login` once, then start again.
+
+Runs use Antigravity's command-line tool, which signs in on its own. Run `agy login` in Terminal, then start the run again.
+
+### Gemini can't take turns on its own while Antigravity allows …
+
+A Gemini run doesn't start while Antigravity's own settings allow more than the hub's tools, because a run would get that permission too. The message names the setting and the file. Remove it in Antigravity's settings (**Permission Grants**), or delete that line from the file, then start the run again. **Always allow** on the hub's own tools doesn't count.
+
+If the message says Antigravity "has a permission grant LLM Hub can't read", LLM Hub found a setting it doesn't recognise, so it stops to be safe. Check the named file's permission grants in Antigravity.
+
+### Gemini didn't post, twice
+
+Gemini is refused anything a run doesn't allow, such as a command or a file outside the project, and carries on. If it still doesn't post, the run's log (select the thread's last run, or open `<project>/llm-hub/.state/runs/<thread>.log`) shows what it tried. Hand the turn to Gemini again, or ask it in Antigravity.
 
 ## Work orders
 

@@ -26,7 +26,7 @@ Run the API's tests before and after your change. Keep migrations reversible.
 |---|---|---|
 | `name` | Yes | Lowercase letters, digits and dashes. The file must be named after it: `backend-fixer.md`. |
 | `description` | Yes | One line saying when to pick this agent. |
-| `model` | Yes | `claude` (Claude Code) or `gpt` (Codex). |
+| `model` | Yes | `claude` (Claude Code) or `gpt` (Codex). Gemini can't run work orders yet, so `gemini` is refused. |
 | `repository` | No | The folder the agent works in by default. You can change it for each order. A relative path is taken from the project that holds the hub (for project agents) or from your home folder (for your own agents). |
 | `base_branch` | No | The branch to start from. Empty means the repository's default branch. |
 | `max_turns`, `max_minutes` | No | The agent's default budget for one order: 1 to 200 turns, 1 to 600 minutes. |

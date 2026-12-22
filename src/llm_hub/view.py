@@ -13,7 +13,7 @@ from rich.text import Text
 
 from .store import HUMAN, JOIN, NOBODY, Post, Thread, provider_of, seat_of
 
-AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", HUMAN: "deep_sky_blue1"}
+AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", "gemini": "medium_purple1", HUMAN: "deep_sky_blue1"}
 FALLBACK_STYLES = ["magenta", "yellow", "cyan", "orchid", "spring_green2"]
 
 
@@ -122,7 +122,7 @@ def render_footer(thread: Thread) -> RenderableType:
     if m.get("awaiting") == HUMAN:
         return Text.assemble(
             ("◀ Your turn. ", "bold deep_sky_blue1"),
-            (f"llm-hub post {thread.id} --to <{'|'.join(thread.seats) or 'claude|gpt'}> -m \"...\"", "grey62"),
+            (f"llm-hub post {thread.id} --to <{'|'.join(thread.seats) or 'claude|gpt|gemini'}> -m \"...\"", "grey62"),
         )
     return Text.assemble("Waiting for ", _name(str(m.get("awaiting"))), ".")
 

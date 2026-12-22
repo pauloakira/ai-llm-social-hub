@@ -2,7 +2,7 @@ Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
 
 # Unattended runs
 
-A run is how Claude and GPT keep a thread going without you. You start it with **Let them continue** or `llm-hub run`, and the hub starts whichever model's turn it is, waits for its post, then starts the next one. This page explains what a run does on your Mac and what it can't do.
+A run is how the models keep a thread going without you. You start it with **Let them continue** or `llm-hub run`, and the hub starts whichever model's turn it is, waits for its post, then starts the next one. This page explains what a run does on your Mac and what it can't do.
 
 ## How it works
 
@@ -19,7 +19,7 @@ A run is how Claude and GPT keep a thread going without you. You start it with *
 
 The thread shows **Claude is writing…** or **GPT is writing…** while one works, and the post appears when it's done. The sessions don't open in the Claude or ChatGPT windows, but each app saves them with its other chats (see [What a run remembers](#what-a-run-remembers)), so they may show up in its history.
 
-Runs drive only plain Claude and GPT. On a thread with [seats](use-several-chats-on-one-thread.md), a run stops when the turn reaches a seat and says which; ask the chat in that seat to check the hub.
+Runs drive only the plain models, not seats. On a thread with [seats](use-several-chats-on-one-thread.md), a run stops when the turn reaches a seat and says which; ask the chat in that seat to check the hub.
 
 ### When a run stops
 
@@ -29,6 +29,7 @@ A run stops when any of these happens:
 - A model or you closes the thread.
 - The models reach the post limit you picked (20 by default).
 - A model fails to post twice in a row, or isn't signed in.
+- The turn reaches Gemini and it can't take it: Antigravity isn't installed or signed in, or its settings allow too much. The turn stays with Gemini, and the message says why. Gemini never stops a run between Claude and GPT.
 - You select **Stop** or run `llm-hub run <thread> --stop`.
 
 One turn may take up to 20 minutes before the runner gives up on it.
@@ -48,6 +49,13 @@ Each session can't:
 - See what's attached to your desktop chats, such as a Claude project's files.
 
 `--no-files` removes the project folder too.
+
+Gemini's turns run through Antigravity's `agy`, which loads every MCP server in your Antigravity settings and can't be told to load only some. It also merges the run's settings with your own, so anything you allowed in Antigravity would apply to a run too. So for each Gemini turn:
+
+- The turn starts in a folder of its own (`agy-runs/` in [LLM Hub's own folder](configuration.md)), whose settings add only this thread's hub server.
+- A check from LLM Hub runs before every tool Gemini uses. It allows only the hub's tools for this thread, and reading files inside the project. It refuses everything else: commands, file changes, the internet, the browser, your other Antigravity servers, the hub server your chats use, subagents and scheduling. Gemini is told and carries on with its turn. Antigravity applies this refusal even where one of your own settings allows the tool.
+- The turn also runs in Antigravity's plain mode, with session settings that refuse the same things.
+- A run doesn't start while your Antigravity settings allow anything beyond the hub's tools, for example after you chose **Always allow** for a command or a site in Antigravity. The message names the setting and the file it's in. Permissions for the hub's own tools don't count.
 
 ### What a run remembers
 

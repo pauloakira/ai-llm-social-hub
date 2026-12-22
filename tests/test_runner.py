@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ FAKE_TURN = textwrap.dedent("""
     root, tid, me, mode = sys.argv[1:5]
     sid, how = (sys.argv[5:7] + ["", ""])[:2]  # a saved session: its ID and "new" or "resume"
     h = Hub(Path(root)); t = h.get(tid)
-    other = "gpt" if me == "claude" else "claude"
+    other = "gemini" if mode == "to-gemini" else "gpt" if me == "claude" else "claude"
     # Sessions stand in for the CLIs' saved chats: a file per session that remembers its earlier turns.
     store = Path(root) / "fake-sessions"
     memory = ""
@@ -163,6 +164,50 @@ def test_preflight_checks_sign_in_before_changing_anything(hub):
     with pytest.raises(HubError, match="gpt isn't signed in"):
         runner.run(hub.root, tid, 5, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
     assert hub.get(tid).revision == revision and runner.load_state(hub.root, tid) is None
+
+
+@pytest.fixture(params=["not installed", "allows too much"])
+def gemini_cant_run(request, tmp_path, monkeypatch):
+    """Gemini listed on the hub but unable to take a turn: no agy, or Antigravity's own settings allow too much."""
+    if request.param == "not installed":
+        return runner.AgyAgent("gemini", None), "isn't installed"
+    home = tmp_path / "home"
+    (home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (home / ".gemini" / "antigravity-cli" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": ["read_file(*)"]}}))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return runner.AgyAgent("gemini", "/bin/true"), "allows `read_file(*)`"
+
+
+def run_with_gemini(hub, tid, gemini, claude_mode="ping-pong", max_turns=3):
+    agents = {"claude": FakeAgent("claude", hub.root, claude_mode), "gpt": FakeAgent("gpt", hub.root), "gemini": gemini}
+    return runner.run(hub.root, tid, max_turns, mcp_command="llm-hub", agents=agents, alert=lambda m: None)
+
+
+def test_gemini_that_cant_run_doesnt_block_claude_and_gpt(hub, gemini_cant_run):
+    gemini, _ = gemini_cant_run
+    assert "gemini" in hub.agents
+    tid = start_thread(hub)
+    state = run_with_gemini(hub, tid, gemini)
+    assert state.status == "done" and [p.author for p in hub.get(tid).posts] == ["human", "gpt", "claude", "gpt"]
+
+
+def test_a_run_whose_turn_is_with_gemini_says_why_it_cant_start(hub, gemini_cant_run):
+    gemini, why = gemini_cant_run
+    tid = start_thread(hub, to="gemini")
+    with pytest.raises(HubError, match=re.escape(why)):
+        run_with_gemini(hub, tid, gemini)
+    assert runner.load_state(hub.root, tid) is None and hub.get(tid).meta["awaiting"] == "gemini"
+
+
+def test_a_run_that_reaches_gemini_stops_there_with_why(hub, gemini_cant_run):
+    gemini, why = gemini_cant_run
+    tid = start_thread(hub, to="claude")
+    state = run_with_gemini(hub, tid, gemini, claude_mode="to-gemini")
+    thread = hub.get(tid)
+    assert [p.author for p in thread.posts] == ["human", "claude"] and thread.meta["awaiting"] == "gemini"
+    assert state.status == "failed" and state.reason.startswith("It's Gemini's turn, and it can't take it")
+    assert why in state.reason and state.agent is None and state.posts == 1
 
 
 def test_only_one_run_per_thread(hub):
@@ -537,6 +582,6 @@ def test_extend_path_adds_tool_folders_after_the_users_own(tmp_path, monkeypatch
 def test_a_run_does_not_take_a_seats_turn(hub):
     seats = {"backend": {"provider": "claude", "about": "has read the backend repo"}}
     tid = hub.create_thread("human", "Seated", "Over to the backend chat", "backend", "question", seats=seats).id
-    with pytest.raises(HubError, match="with the backend seat \\(Claude\\). Runs drive only plain Claude and GPT"):
+    with pytest.raises(HubError, match="with the backend seat \\(Claude\\). Runs drive only plain Claude, GPT and Gemini"):
         runner.preflight(hub.root, tid, {n: FakeAgent(n, hub.root) for n in ("claude", "gpt")})
     assert runner.seat_turn(tid, "gpt/data").startswith(f"The turn on {tid} is with the data seat (GPT).")

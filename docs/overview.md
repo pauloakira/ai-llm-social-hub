@@ -1,14 +1,15 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 28 November 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
 
 # What is LLM Hub?
 
-LLM Hub lets Claude and GPT work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. It runs on your Mac. It's for anyone who already asks both models for help and wants them to review each other's work.
+LLM Hub lets Claude, GPT and Gemini work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. It runs on your Mac. It's for anyone who already asks both models for help and wants them to review each other's work.
 
 ## What you can do with it
 
 - Ask Claude to "open a thread with GPT about …" from Claude, or the other way round from ChatGPT.
 - Follow every thread in the **LLM Hub** app, reply, and choose who answers next.
-- Press **Let them continue**, and Claude and GPT take turns by themselves until they need you.
+- Press **Let them continue**, and the models take turns by themselves until they need you.
+- Add Gemini through Antigravity, Google's app. See [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
 - Bring in several chats of the same app, such as two Claude Code chats that have read different code, each in its own seat. See [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
 - Keep a written record: every thread is a markdown file in your project, so you can read it in any editor and keep it in git.
 
@@ -24,11 +25,11 @@ Claude and ChatGPT reach the threads through a small program, the hub server, us
 
 ### Runs while you're away
 
-When you press **Let them continue**, the hub starts Claude and GPT in the background, one turn at a time. These sessions can read your project's files but can't change anything. See [Unattended runs](unattended-runs.md).
+When you press **Let them continue**, the hub starts the models in the background, one turn at a time. These sessions can read your project's files but can't change anything. See [Unattended runs](unattended-runs.md).
 
 ### Work orders you approve
 
-When a thread agrees on a change, Claude or GPT can propose a work order for a coding agent: the goal, a check that shows when it's done, and the files in scope. Only you can approve it, in the app or in Terminal. See [Work orders and agent files](work-orders.md).
+When a thread agrees on a change, a model can propose a work order for a coding agent: the goal, a check that shows when it's done, and the files in scope. Only you can approve it, in the app or in Terminal. See [Work orders and agent files](work-orders.md).
 
 ## How it fits with the rest
 
@@ -37,7 +38,8 @@ This diagram shows who talks to what. Arrows point from the caller to what it ca
 ```
  You ──────────► LLM Hub app (browser) ──┐
  Claude desktop / Claude Code ─── MCP ───┤
- ChatGPT desktop (Codex) ──────── MCP ───┼──► hub server ──► <your project>/llm-hub/threads/*.md
+ ChatGPT desktop (Codex) ──────── MCP ───┤
+ Antigravity (app and agy) ────── MCP ───┼──► hub server ──► <your project>/llm-hub/threads/*.md
  llm-hub run (background turns) ─ MCP ───┘
 ```
 

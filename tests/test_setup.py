@@ -40,7 +40,16 @@ def home(tmp_path):
     (app / "claude_desktop_config.json").write_text(
         json.dumps({"mcpServers": {"sqlite": {"command": "uv"}}, "preferences": {"x": True}})
     )
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / ".gemini" / "config" / "mcp_config.json").write_text(json.dumps(AGY_CONFIG))
     return home
+
+
+AGY_CONFIG = {"mcpServers": {"fs": {"command": "npx", "args": ["fs"], "disabled": False, "env": {"B": "2"}}}}
+
+
+def agy_config(home):
+    return json.loads((home / ".gemini/config/mcp_config.json").read_text())
 
 
 @pytest.fixture
@@ -82,6 +91,11 @@ def test_fresh_install_then_idempotent(home, claude_bin):
 
     assert (home / ".codex/config.toml.bak-llm-hub").read_text() == CODEX_CONFIG
 
+    agy = agy_config(home)
+    assert agy["mcpServers"]["llm-hub"] == {"command": CMD, "args": ["serve", "--agent", "gemini"]}
+    assert agy["mcpServers"]["fs"] == AGY_CONFIG["mcpServers"]["fs"]
+    assert "You are **gemini**" in (home / ".gemini/config/skills/llm-hub/SKILL.md").read_text()
+
     again = setup(home, claude_bin)
     assert {s.status for s in again.values()} == {"present"}, again
 
@@ -92,6 +106,8 @@ def test_new_command_path_updates_every_registration(home, claude_bin):
     assert steps["MCP · Claude Code"].status == "updated"
     assert steps["MCP · Claude desktop"].status == "updated"
     assert steps["MCP · ChatGPT/Codex"].status == "updated"
+    assert steps["MCP · Antigravity"].status == "updated"
+    assert agy_config(home)["mcpServers"]["llm-hub"]["command"] == "/new/llm-hub"
     text = (home / ".codex/config.toml").read_text()
     assert text.count("[mcp_servers.llm-hub]") == 1 and "/new/llm-hub" in text
     assert tomllib.loads(text)["mcp_servers"]["node_repl"]["env"] == {"A": "1"}
@@ -103,6 +119,7 @@ def test_dry_run_changes_nothing(home, claude_bin):
     assert steps.pop("skill · Claude Chat tab").status == "upload"
     assert {s.status for s in steps.values()} == {"added"}
     assert ((home / ".codex/config.toml").read_text(), desktop_config(home)) == before
+    assert agy_config(home) == AGY_CONFIG
     assert not (home / ".claude/skills/llm-hub").exists() and not (home / ".llm-hub").exists()
 
 
@@ -114,6 +131,7 @@ def test_uninstall_removes_everything_and_keeps_the_rest(home, claude_bin):
     assert "llm-hub" not in desktop_config(home)["mcpServers"]
     codex = tomllib.loads((home / ".codex/config.toml").read_text())
     assert "llm-hub" not in codex["mcp_servers"] and codex["mcp_servers"]["node_repl"]["env"] == {"A": "1"}
+    assert agy_config(home) == AGY_CONFIG and not (home / ".gemini/config/skills/llm-hub").exists()
     assert {s.status for s in setup(home, claude_bin, uninstall=True).values()} == {"absent"}
 
 
@@ -191,3 +209,27 @@ def test_setup_never_registers_a_temporary_environment(monkeypatch, tmp_path):
     assert cli._llm_hub_command() is None
     with pytest.raises(SystemExit, match="No permanent llm-hub install"):
         cli.main(["setup", "--dry-run"])
+
+
+def test_antigravity_without_its_folder_is_skipped_and_an_empty_config_is_fine(home, claude_bin):
+    import shutil
+
+    (home / ".gemini/config/mcp_config.json").write_text("")  # Antigravity ships it empty
+    steps = setup(home, claude_bin)
+    assert steps["MCP · Antigravity"].status == "added"
+    assert agy_config(home)["mcpServers"]["llm-hub"]["args"] == ["serve", "--agent", "gemini"]
+    shutil.rmtree(home / ".gemini")
+    steps = setup(home, claude_bin)
+    assert steps["MCP · Antigravity"].status == "skipped" and steps["skill · Antigravity"].status == "skipped"
+
+
+def test_antigravity_keeps_a_turned_off_entry_turned_off(home, claude_bin):
+    setup(home, claude_bin)
+    cfg = agy_config(home)
+    cfg["mcpServers"]["llm-hub"]["disabled"] = True  # what `agy mcp disable llm-hub` writes
+    (home / ".gemini/config/mcp_config.json").write_text(json.dumps(cfg))
+    assert setup(home, claude_bin)["MCP · Antigravity"].status == "present"
+    steps = {s.target: s for s in run_setup(home, "/new/llm-hub", claude_bin, claude_running=False)}
+    assert steps["MCP · Antigravity"].status == "updated"
+    assert agy_config(home)["mcpServers"]["llm-hub"] == {"command": "/new/llm-hub", "args": ["serve", "--agent", "gemini"],
+                                                          "disabled": True}

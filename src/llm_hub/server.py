@@ -19,7 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .orders import load_agents
-from .store import HUMAN, NOBODY, Hub, HubError, Post, Thread, normalize_thread_id, provider_of, seat_of
+from .store import DEFAULT_CONFIG, HUMAN, NOBODY, Hub, HubError, Post, Thread, normalize_thread_id, provider_of, seat_of
 
 PostType = Literal["proposal", "question", "answer", "critique", "decision", "note"]
 Status = Literal["open", "resolved", "all"]
@@ -118,9 +118,15 @@ def request_meta(ctx: Context | None) -> dict:
 def origin_of(agent: str, ctx: Context | None = None) -> tuple[str, str | None, str | None]:
     """(kind, conversation ID, cwd) of the chat making this call, read on every call: one server process can serve
     several chats (Codex's app-server runs one per MCP server for all its chats). Codex sends its thread ID in each
-    call's `_meta`; Claude Code gives the servers it starts its session ID in the environment. Claude desktop's
-    Chat tab gives neither, so a gpt server without an ID is taken to be Codex."""
+    call's `_meta`; so does Antigravity (app and `agy`), as `antigravity.google/conversation_id` plus the
+    conversation a subagent was started from, which is taken as the chat so a chat's subagents count as that chat.
+    Claude Code gives the servers it starts its session ID in the environment. `_meta` wins: a server started by
+    Codex or Antigravity from a Claude Code shell inherits that shell's variables. Claude desktop's Chat tab gives
+    neither, so a gpt server without an ID is taken to be Codex."""
     meta = request_meta(ctx)
+    for key in ("antigravity.google/root_conversation_id", "antigravity.google/conversation_id"):
+        if isinstance(meta.get(key), str) and meta[key].strip():
+            return "antigravity", meta[key].strip(), os.getcwd()
     turn = meta.get("x-codex-turn-metadata") if isinstance(meta.get("x-codex-turn-metadata"), dict) else {}
     codex_thread = meta.get("threadId") or turn.get("thread_id")
     if isinstance(codex_thread, str) and codex_thread.strip():
@@ -128,7 +134,7 @@ def origin_of(agent: str, ctx: Context | None = None) -> tuple[str, str | None, 
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
     if session_id:
         return "claude-code", session_id, os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    return ("codex" if agent == "gpt" else "unknown"), None, None
+    return {"gpt": "codex", "gemini": "antigravity"}.get(agent, "unknown"), None, None
 
 
 def conversation_key(agent: str, kind: str, conversation_id: str | None) -> str | None:
@@ -174,7 +180,7 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
     try:
         agents = hub().agents
     except HubError:
-        agents = ["claude", "gpt", "human"]
+        agents = list(DEFAULT_CONFIG["agents"])
 
     server = MCPServer(
         name="llm-hub",
@@ -223,7 +229,7 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         h = hub()
         _, conversation, _ = who(ctx)
         my_turn, fyi = h.inbox(agent, conversation)
-        out = [f"You are **{agent}**. Hub: {h.root}"]
+        out = [f"You are **{agent}**. Hub: {h.root} · agents: {', '.join(a for a in h.agents if a != HUMAN)}"]
         if h.repo_url:
             out.append(f"Code: {h.repo_url} (pushed code only; local changes aren't there)")
         out.append("\n## Your turn")

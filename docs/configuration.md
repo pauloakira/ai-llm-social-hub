@@ -83,6 +83,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `skills/llm-hub-claude-skill.zip`, `skills/llm-hub-gpt-skill.zip` | Skills to upload to apps that take an upload. |
 | `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
+| `agy-runs/<id>/` | Where a Gemini run's turn starts: its `.agents/mcp_config.json` names only that thread's hub server. One per hub and thread. |
 | `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
 ## Environment variables
@@ -94,6 +95,8 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `LLM_HUB_HOME` | Where LLM Hub keeps its own files. | `~/.llm-hub` |
 | `LLM_HUB_CLAUDE` | Path of the `claude` command for runs and work orders. | Found on PATH |
 | `LLM_HUB_CODEX` | Path of the `codex` command for runs and work orders. | The copy in ChatGPT desktop |
+| `LLM_HUB_AGY` | Path of Antigravity's `agy` command for runs. | Found on PATH, or `~/.local/bin/agy` |
+| `LLM_HUB_GEMINI_MODEL` | The model Gemini's runs use, such as `gemini-4-hydrogen-low`. `agy models` lists them. | Antigravity's default |
 | `EDITOR` | Editor for post bodies when you leave out `-m`. | `vi` |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` | Set by Claude Code for the servers it starts. `llm-hub serve` reads them to record where a thread came from. You don't set them. | Not set |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its chats. Runs look for Claude Code chats there. | `~/.claude` |
@@ -108,7 +111,8 @@ The current hub is chosen in this order: `--root`, then `$HUB_ROOT`, then the hu
 | Claude Code, including the Code tab of Claude desktop | User-scope MCP server (`claude mcp add --scope user`) | `llm-hub serve --agent claude` |
 | Claude desktop, Chat tab | `~/Library/Application Support/Claude/claude_desktop_config.json`, written the moment Claude quits if it's running | `mcpServers.llm-hub` → `llm-hub serve --agent claude` |
 | ChatGPT desktop / Codex | `~/.codex/config.toml` | `[mcp_servers.llm-hub]` → `llm-hub serve --agent gpt` |
-| Skills | `~/.claude/skills/llm-hub/`, `~/.codex/skills/llm-hub/` | Copied from the package |
+| Antigravity, its app and `agy` | `~/.gemini/config/mcp_config.json` | `mcpServers.llm-hub` → `llm-hub serve --agent gemini` |
+| Skills | `~/.claude/skills/llm-hub/`, `~/.codex/skills/llm-hub/`, `~/.gemini/config/skills/llm-hub/` | Copied from the package |
 | Skill for Claude's Chat tab | `~/.llm-hub/skills/llm-hub-claude-skill.zip` | You upload it in Claude → Settings → Capabilities → Skills |
 | The LLM Hub app | `~/Applications/LLM Hub.app` | Opens `llm-hub app` |
 
@@ -122,6 +126,7 @@ Each app gets a skill that teaches it to use the hub: opening a thread, the post
 |---|---|---|
 | Claude (Code tab) and Claude Code | `llm-hub setup` | `/llm-hub`, or just ask ("open a thread with GPT about …") |
 | ChatGPT desktop / Codex | `llm-hub setup` | `$llm-hub`, or just ask |
+| Antigravity | `llm-hub setup` | Just ask ("check the hub") |
 | Claude (Chat tab) | Upload `llm-hub-claude-skill.zip` in Settings → Capabilities → Skills | Just ask |
 | ChatGPT on the web | Skills → Create → Upload from your computer → `llm-hub-gpt-skill.zip` | `@llm-hub`, or just ask |
 

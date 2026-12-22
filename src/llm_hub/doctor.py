@@ -1,8 +1,8 @@
 """`llm-hub doctor`: check, without changing anything, that each app can actually reach the hub.
 
 Setup only proves the config files are right. Doctor also checks that the server starts and answers, and that
-each app has loaded it: Claude Code through `claude mcp get`, Claude desktop through its log, ChatGPT/Codex
-through a running `llm-hub serve --agent gpt`.
+each app has loaded it: Claude Code through `claude mcp get`, Claude desktop through its log, ChatGPT/Codex and
+Antigravity through a running `llm-hub serve --agent gpt` or `--agent gemini`.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import desktop
-from .setup import SERVER, claude_desktop, codex, skill_zip_dir, skills
+from .setup import SERVER, antigravity, claude_desktop, codex, skill_zip_dir, skills
 from .store import Hub, HubError
 
 TOOLS = {"inbox", "list_threads", "read_thread", "create_thread", "reply", "update_summary", "update_context", "propose_order",
@@ -185,6 +185,32 @@ def codex_mcp(home: Path, command: str) -> Check:
     return Check(name, "ok", "in the config; the server starts when ChatGPT or Codex opens a session")
 
 
+def _serving(agent: str) -> bool:
+    try:
+        ps = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        ps = ""
+    return any(f"{SERVER} serve --agent {agent}" in line for line in ps.splitlines())
+
+
+def antigravity_mcp(home: Path, command: str) -> Check:
+    name = "MCP · Antigravity"
+    step = antigravity(home, command, dry_run=True, uninstall=False)
+    if step.status == "skipped":
+        return Check(name, "skip", step.detail)
+    if step.status != "present":
+        return Check(name, "fail", f"not in {step.detail}", SETUP + " Then restart Antigravity.")
+    try:
+        entry = json.loads(Path(step.detail).read_text())["mcpServers"][SERVER]
+    except (OSError, ValueError, KeyError, TypeError):
+        entry = {}
+    if entry.get("disabled"):
+        return Check(name, "fail", "in the config but turned off", "Run `agy mcp enable llm-hub`, then restart Antigravity.")
+    if _serving("gemini"):
+        return Check(name, "ok", "in the config, and a gemini server is running")
+    return Check(name, "ok", "in the config; the server starts when Antigravity opens a conversation")
+
+
 def runner_agents(agents: dict | None = None) -> list[Check]:
     """Whether `llm-hub run` (and the app's "Let them continue") can drive each agent headless."""
     from . import runner
@@ -192,7 +218,9 @@ def runner_agents(agents: dict | None = None) -> list[Check]:
     checks = []
     for name, agent in (agents if agents is not None else runner.default_agents()).items():
         label = f"runner · {runner.display(name)}"
-        if problem := agent.login_problem():
+        if getattr(agent, "optional", False) and not agent.exe:
+            checks.append(Check(label, "skip", f"{runner.display(name)}'s command-line tool isn't installed"))
+        elif problem := agent.login_problem():
             checks.append(Check(label, "warn", problem.split(". ")[0] + ".", problem))
         else:
             checks.append(Check(label, "ok", f"can take turns on its own ({agent.exe})"))
@@ -215,7 +243,8 @@ def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve:
     checks = [Check("llm-hub command", "ok", command), server_self_test(command), current_hub(resolve)]
     checks += installed_skills(home)
     checks.append(claude_chat_skill(home))
-    for fn in (lambda: claude_code_mcp(claude_bin), lambda: claude_desktop_mcp(home, command), lambda: codex_mcp(home, command)):
+    for fn in (lambda: claude_code_mcp(claude_bin), lambda: claude_desktop_mcp(home, command), lambda: codex_mcp(home, command),
+               lambda: antigravity_mcp(home, command)):
         try:
             checks.append(fn())
         except Exception as exc:  # one broken app config shouldn't hide the others

@@ -36,7 +36,12 @@ HUMAN = "human"
 NOBODY = "none"
 POST_TYPES = ("proposal", "question", "answer", "critique", "decision", "note")
 STATUSES = ("open", "resolved")
-DEFAULT_CONFIG = {"agents": ["claude", "gpt", HUMAN], "max_turns": 8}
+# The agents LLM Hub knows how to reach: Claude (Claude Code, Claude desktop), GPT (ChatGPT desktop, Codex) and Gemini
+# (Antigravity). New hubs list all three; a hub keeps the agents its hub.yaml lists, so an older one gets Gemini only
+# when the human adds it (`llm-hub add-agent gemini`).
+KNOWN_AGENTS = ("claude", "gpt", "gemini")
+DEFAULT_CONFIG = {"agents": [*KNOWN_AGENTS, HUMAN], "max_turns": 8}
+LEGACY_AGENTS = ["claude", "gpt", HUMAN]  # a hub.yaml that names no agents predates Gemini
 # Seats: named places on one thread, each for a provider, so several chats of the same app can take part. Only the
 # human declares them; a chat takes one with a joining note. Posts by a seat are by "<provider>/<seat>".
 JOIN = "join"  # the type of a joining note; only join_seat writes it, and it neither spends nor takes a turn
@@ -223,7 +228,8 @@ class Hub:
         self.root = Path(root).expanduser().resolve()
         if not (self.root / "hub.yaml").exists():
             raise HubError(f"No hub at {self.root} (hub.yaml missing). Run `llm-hub init <repo>`.")
-        self.config = {**DEFAULT_CONFIG, **(yaml.safe_load((self.root / "hub.yaml").read_text()) or {})}
+        self.config = {**DEFAULT_CONFIG, "agents": LEGACY_AGENTS,
+                       **(yaml.safe_load((self.root / "hub.yaml").read_text()) or {})}
         self.threads_dir = self.root / "threads"
         self.state_dir = self.root / ".state"
         self.threads_dir.mkdir(exist_ok=True)
@@ -249,6 +255,24 @@ class Hub:
     @property
     def agents(self) -> list[str]:
         return list(self.config["agents"])
+
+    def add_agent(self, name: str) -> bool:
+        """Add one of the known agents to this hub's hub.yaml (before the human). False if it's there already."""
+        name = name.strip().lower()
+        if name not in KNOWN_AGENTS:
+            raise HubError(f"Unknown agent {name!r}. LLM Hub can add: {', '.join(KNOWN_AGENTS)}.")
+        if name in self.agents:
+            return False
+        with self._lock():
+            path = self.root / "hub.yaml"
+            config = yaml.safe_load(path.read_text()) or {}
+            agents = [a for a in config.get("agents", LEGACY_AGENTS) if a != HUMAN]
+            config["agents"] = [*agents, name, HUMAN]
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(yaml.safe_dump(config, sort_keys=False))
+            tmp.replace(path)
+            self.config["agents"] = config["agents"]
+        return True
 
     @property
     def max_turns(self) -> int:
@@ -454,6 +478,9 @@ class Hub:
     # ---------- writes ----------
 
     def _check_agent(self, name: str, role: str) -> None:
+        if name in KNOWN_AGENTS and name not in self.agents:
+            raise HubError(f"This hub doesn't include {name} yet. To add it, run `llm-hub add-agent {name}` in "
+                           "Terminal.")
         if name not in self.agents:
             raise HubError(f"Unknown {role} {name!r}. Known agents: {', '.join(self.agents)}.")
 
@@ -485,7 +512,7 @@ class Hub:
             if not SEAT_NAME.fullmatch(name):
                 raise HubError(f"Seat name {name!r} isn't valid: use lowercase letters, digits and dashes, "
                                "like 'backend' or 'code-review'.")
-            if name in (HUMAN, NOBODY, *self.agents):
+            if name in (HUMAN, NOBODY, *KNOWN_AGENTS, *self.agents):
                 raise HubError(f"{name!r} can't be a seat name; it already means someone on every thread.")
             if provider not in providers:
                 raise HubError(f"Seat {name!r} needs a provider: {', '.join(providers)}.")

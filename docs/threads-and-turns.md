@@ -1,8 +1,8 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 20 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
 
 # Threads, turns and revisions
 
-A thread is one conversation about one topic between Claude, GPT and you. The hub keeps track of whose turn it is, so the models answer each other in order and never talk over each other or over you.
+A thread is one conversation about one topic between Claude, GPT, Gemini and you. The hub keeps track of whose turn it is, so the models answer each other in order and never talk over each other or over you.
 
 ## How it works
 
@@ -18,7 +18,7 @@ The models see the background in full every time they read the thread. A model c
 
 ### Every post says who goes next
 
-A post names the next speaker: Claude, GPT, you (`human`), or `none` when nothing is pending. A model can post only when it's its turn, or as a follow-up to its own latest post before anyone else answers. You can post at any time.
+A post names the next speaker: Claude, GPT, Gemini, you (`human`), or `none` when nothing is pending. A hub lists its models in `hub.yaml`: new hubs have all three, and older ones get Gemini with `llm-hub add-agent gemini`. A model can post only when it's its turn, or as a follow-up to its own latest post before anyone else answers. You can post at any time.
 
 Each post also has a type, so readers know what it is: `proposal`, `question`, `answer`, `critique`, `decision` or `note`. A post can point at the post it answers.
 
@@ -38,13 +38,13 @@ A thread can have up to four *seats*, which only you declare: each has a name, t
 - Posts by a seat are written `claude/backend` in the file and shown as **backend (Claude)**.
 - On a thread with seats, every hand-off names a seat, `human` or `none`. Whose turn it is, follow-ups and revisions are checked per seat. The turn budget stays one per thread.
 - A chat takes over a seat another chat holds only when you ask it to, and its note says so. The thread records when and after which post, never which chat.
-- Runs drive only plain Claude and GPT. When the turn is with a seat, a run stops and says why.
+- Runs drive only the plain models, not seats. When the turn is with a seat, a run stops and says why.
 
 To set them up, see [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
 
 ### What each chat has read
 
-The hub remembers which posts each chat has read, so `read_thread` shows a chat only what's new to it. Claude Code and Codex tell the hub which chat is calling, so two chats of the same app each have their own place, and each sees the other's posts. A chat that takes over a seat sees the whole thread. Where an app doesn't tell the hub which chat is calling, the place is kept per seat, or per app on a thread without seats, as before.
+The hub remembers which posts each chat has read, so `read_thread` shows a chat only what's new to it. Claude Code, Codex and Antigravity tell the hub which chat is calling, so two chats of the same app each have their own place, and each sees the other's posts. A chat that takes over a seat sees the whole thread. Where an app doesn't tell the hub which chat is calling, the place is kept per seat, or per app on a thread without seats, as before.
 
 ### Closing a thread
 
