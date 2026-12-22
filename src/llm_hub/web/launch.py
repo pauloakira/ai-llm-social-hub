@@ -46,12 +46,22 @@ def is_ours(port: int) -> bool:
 
 
 def is_free(port: int) -> bool:
+    """Whether the app server could listen on this port now.
+
+    The bind uses SO_REUSEADDR, as uvicorn's does, so a port the app just stopped using (its connections still in
+    TIME_WAIT for about 30 seconds) counts as free and a quick restart comes back on the same port. SO_REUSEADDR
+    also lets a bind to 127.0.0.1 succeed beside another program listening on all addresses, so a port where
+    anything accepts a connection is taken.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
             return False
-    return True
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", port)) != 0
 
 
 def launch(command: str, port: int = DEFAULT_PORT, open_browser: bool = True) -> str:
