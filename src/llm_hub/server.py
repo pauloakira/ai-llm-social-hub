@@ -57,7 +57,17 @@ def app_of(agent: str, kind: str) -> str:
     return kind
 
 
-def stale_message(agent: str, kind: str) -> str:
+# Apps that start a stdio server again when it has exited, on the next tool call. Checked with a server that exits
+# after answering: Claude Code (`claude -p`) started a new one; Codex (`codex exec`) answered "Transport closed" and
+# Antigravity (`agy -p`) "failed to load". Claude desktop wasn't checked, so it isn't listed.
+RELAUNCHES = {"claude-code"}
+
+
+def stale_message(agent: str, kind: str, restarting: bool = False) -> str:
+    if restarting:
+        return ("LLM Hub was updated, so this hub server has stopped and Claude Code starts the new one on the next "
+                "call. Nothing was done: call the same tool again. If it says this again, tell the user: \"LLM Hub was "
+                "updated. Start a new Claude Code session (or run /mcp and reconnect llm-hub), then ask me again.\"")
     restart = RESTART.get(app_of(agent, kind), "Quit this app and open it again")
     return (f"LLM Hub was updated, but this app is still running the old version of its hub server, so it can't read "
             f"or write the hub reliably. Nothing was done. Tell the user: \"LLM Hub was updated. {restart}, then ask "
@@ -202,7 +212,8 @@ def format_line(thread: Thread, extra: str = "") -> str:
 
 
 def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = None,
-                 read_only: bool = False, build: Build | None = None) -> MCPServer:
+                 read_only: bool = False, build: Build | None = None,
+                 exit_soon: Callable[[], None] | None = None) -> MCPServer:
     """`thread` scopes the server to one thread (runner mode): only the tools needed to take a turn
     there are registered, and they reject any other thread ID. `read_only` (with `thread`) registers only
     read_thread: a coding agent running a work order may read the thread it came from, never write to the hub."""
@@ -260,7 +271,10 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         def wrapper(*args, **kwargs):
             if build.changed():
                 kind = origin_of(agent, kwargs.get("ctx"))[0]
-                raise ToolError(stale_message(agent, kind))
+                restarting = exit_soon is not None and app_of(agent, kind) in RELAUNCHES
+                if restarting:
+                    exit_soon()  # after this answer goes out; the app starts the new server on the next call
+                raise ToolError(stale_message(agent, kind, restarting))
             return fn(*args, **kwargs)
 
         return wrapper

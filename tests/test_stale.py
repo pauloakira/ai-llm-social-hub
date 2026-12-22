@@ -136,3 +136,112 @@ def test_the_record_of_an_installed_executable(record):
     link.symlink_to(bin_dir / "llm-hub")
     assert install_record_for(str(link)) == record
     assert install_record_for(str(record.parents[5] / "nowhere" / "llm-hub")) is None
+
+
+def test_a_stale_claude_code_server_exits_so_claude_code_starts_the_new_one(hub, record, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+    exits = []
+
+    async def run():
+        server = build_server("claude", lambda: hub.root, build=Build.at_start(record), exit_soon=lambda: exits.append(1))
+        async with Client(server) as claude:
+            reinstall(record)
+            out = await claude.call_tool("inbox", {})
+            assert out.is_error and "call the same tool again" in text(out)
+
+    anyio.run(run)
+    assert exits == [1]
+
+
+@pytest.mark.parametrize("agent", ["claude", "gpt", "gemini"])
+def test_apps_that_dont_start_a_server_again_keep_it_and_get_the_message(hub, record, monkeypatch, agent):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    exits = []
+
+    async def run():
+        server = build_server(agent, lambda: hub.root, build=Build.at_start(record), exit_soon=lambda: exits.append(1))
+        async with Client(server) as client:
+            reinstall(record)
+            out = await client.call_tool("inbox", {})
+            assert out.is_error and "then ask me again" in text(out) and "call the same tool again" not in text(out)
+
+    anyio.run(run)
+    assert exits == []
+
+
+# ---------- finding old servers: doctor and setup ----------
+
+FAKE_TREE = {
+    100: (1, "/Applications/Claude.app/Contents/MacOS/Claude"),
+    101: (100, "/Applications/Claude.app/Contents/Helpers/disclaimer"),
+    102: (101, "/opt/python/Python"),                                       # Claude desktop's server
+    110: (101, "/Users/p/Library/Application Support/Claude/claude-code/claude.app/Contents/MacOS/claude"),
+    111: (110, "/opt/python/Python"),                                       # a Code tab session's server
+    200: (1, "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"),
+    201: (200, "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+    202: (201, "/opt/python/Python"),                                       # ChatGPT's (Codex) server
+    300: (1, "/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+    301: (300, "/Applications/Antigravity.app/Contents/Resources/bin/language_server"),
+    302: (301, "/opt/python/Python"),                                       # Antigravity's server
+    400: (1, "/usr/local/bin/claude"),
+    401: (400, "/opt/python/Python"),                                       # a run's server: left out
+    402: (400, "/opt/python/Python"),                                       # started after the install
+}
+EXE = "/Users/p/.local/bin/llm-hub"
+INSTALLED = 1_000_000.0
+
+
+def fake_ps():
+    def serve(agent, *extra):
+        return ["/opt/python/Python", EXE, "serve", "--agent", agent, *extra]
+    procs = {
+        101: (INSTALLED - 500, ["/Applications/Claude.app/Contents/Helpers/disclaimer", "--pgroup", "--", EXE, "serve",
+                                "--agent", "claude"]),  # the wrapper isn't a server
+        102: (INSTALLED - 500, serve("claude")),
+        111: (INSTALLED - 400, serve("claude")),
+        202: (INSTALLED - 9000, serve("gpt")),
+        302: (INSTALLED - 300, serve("gemini")),
+        401: (INSTALLED - 100, serve("claude", "--thread", "T-0001", "--root", "/r")),
+        402: (INSTALLED + 60, serve("claude")),
+    }
+    return FAKE_TREE, procs
+
+
+def fake_record(tmp_path):
+    record = tmp_path / "RECORD"
+    record.write_text("x")
+    os.utime(record, (INSTALLED, INSTALLED))
+    return lambda exe: record if exe == EXE else None
+
+
+def test_each_running_server_is_put_down_to_its_app():
+    from llm_hub.servers import running_servers
+    found = {s.pid: (s.agent, s.app) for s in running_servers(fake_ps)}
+    assert found == {102: ("claude", "claude-desktop"), 111: ("claude", "claude-code"), 202: ("gpt", "codex"),
+                     302: ("gemini", "antigravity"), 402: ("claude", "claude-code")}
+
+
+def test_doctor_lists_the_apps_still_running_an_older_server(tmp_path):
+    from llm_hub.doctor import stale_hub_servers
+    from llm_hub.servers import stale_servers
+    checks = stale_hub_servers(lambda: stale_servers(fake_ps, fake_record(tmp_path)))
+    by_name = {c.name: c for c in checks}
+    assert set(by_name) == {"Hub server · Claude desktop", "Hub server · a Claude Code session",
+                            "Hub server · ChatGPT desktop or Codex", "Hub server · Antigravity"}
+    assert all(c.status == "warn" for c in checks)
+    assert by_name["Hub server · Claude desktop"].fix.startswith("Quit Claude desktop with Cmd+Q")
+    assert "1 server for gpt" in by_name["Hub server · ChatGPT desktop or Codex"].detail
+    assert stale_hub_servers(lambda: [])[0].status == "ok"
+    assert stale_hub_servers(lambda: 1 / 0)[0].status == "skip"  # a failing ps doesn't break doctor
+
+
+def test_setup_names_the_apps_to_restart(tmp_path, monkeypatch):
+    from llm_hub import cli, servers
+    record = fake_record(tmp_path)
+    original = servers.stale_servers
+    monkeypatch.setattr(servers, "stale_servers", lambda: original(fake_ps, record))
+    text = cli._restart_text()
+    assert "These apps still run the LLM Hub from before this update" in text
+    assert "Claude desktop (1 server for claude" in text and "Antigravity (1 server for gemini" in text
+    monkeypatch.setattr(servers, "stale_servers", lambda: [])
+    assert "No app is running an older hub server" in cli._restart_text()

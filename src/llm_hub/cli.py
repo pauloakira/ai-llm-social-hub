@@ -100,7 +100,8 @@ def cmd_serve(args: argparse.Namespace) -> None:
     else:
         if args.read_only:
             raise HubError("--read-only needs --thread.")
-        server = build_server(args.agent, lambda: resolve_root(args.root))
+        server = build_server(args.agent, lambda: resolve_root(args.root),
+                              exit_soon=_exit_soon if args.transport == "stdio" else None)
     if args.transport == "stdio":
         server.run("stdio")
         return
@@ -118,6 +119,16 @@ def cmd_serve(args: argparse.Namespace) -> None:
         # The Host header is the tunnel's hostname, so host checks can't apply; the secret path guards access.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+
+
+def _exit_soon() -> None:
+    """Leave half a second for the answer to reach the app, then exit: an app that starts stdio servers again on the
+    next call then gets the newly installed code."""
+    import threading
+
+    timer = threading.Timer(0.5, os._exit, [0])
+    timer.daemon = True
+    timer.start()
 
 
 def _is_ephemeral(path: str) -> bool:
@@ -179,7 +190,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
         console.print("\nDry run: nothing was changed. Run without --dry-run to apply.")
     elif not args.uninstall:
         console.print("\n[bold]Next:[/]")
-        console.print("1. Restart ChatGPT/Codex and Antigravity, and start a new Claude Code session, so they load the hub.")
+        console.print(_restart_text())
         console.print("2. Create a hub in your project: [bold]llm-hub init <repo>[/]. "
                       "An existing hub gets Gemini with [bold]llm-hub add-agent gemini[/].")
         console.print('3. Ask any of the apps: "open a thread with GPT about …" or "check the hub".')
@@ -197,6 +208,23 @@ def cmd_setup(args: argparse.Namespace) -> None:
             subprocess.run(["open", "-R", zip_path], capture_output=True)
     if "failed" in by_status:
         sys.exit(1)
+
+
+def _restart_text() -> str:
+    """Setup's first "Next" step: the apps that still run a hub server older than this install, by name."""
+    from .servers import describe, stale_servers
+
+    try:
+        stale = describe(stale_servers())
+    except Exception:  # noqa: BLE001 - fall back to the general advice
+        stale = None
+    if stale is None:
+        return "1. Restart ChatGPT/Codex and Antigravity, and start a new Claude Code session, so they load the hub."
+    if not stale:
+        return ("1. No app is running an older hub server. Apps you open from now on load this LLM Hub; "
+                "a Claude Code session started before setup needs a new session if the hub was just added.")
+    return ("1. These apps still run the LLM Hub from before this update. Restart them so they load it:\n"
+            + "\n".join(f"   - {line}" for line in stale))
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
