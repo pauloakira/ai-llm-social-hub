@@ -143,6 +143,25 @@ def conversation_key(agent: str, kind: str, conversation_id: str | None) -> str 
     return f"{agent}:{kind}:{conversation_id}" if conversation_id else None
 
 
+def format_round(thread: Thread, me: str | None) -> str | None:
+    """The open review round as a reader may see it (never the other answers or who gave them), or how the last one
+    ended."""
+    rnd = thread.round
+    if rnd:
+        asked = ", ".join(rnd["asked"])
+        return (f"## Review round\n\n{rnd['asker']} asked {asked} to review {rnd['question']}. Each answers once, "
+                f"without seeing the others' answers; when the last one is in, all the answers are posted and the "
+                f"turn goes back to {rnd['asker']}, who has the final word.")
+    last = thread.meta.get("last_round")
+    if isinstance(last, dict) and last.get("question"):
+        missing = [a for a in last.get("asked") or [] if a not in (last.get("answered") or [])]
+        how = {"answered": "everyone answered", "human": "the human ended it early", "budget": "the turn budget ran out",
+               "outside": "an older LLM Hub moved the turn on"}.get(last.get("ended"), "it ended")
+        return (f"_Last review round ({last['question']}, asked by {last.get('asker')}): {how}"
+                + (f"; not answered: {', '.join(missing)}" if missing else "") + "._")
+    return None
+
+
 def format_orders(orders: list) -> str | None:
     if not orders:
         return None
@@ -233,15 +252,28 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         if h.repo_url:
             out.append(f"Code: {h.repo_url} (pushed code only; local changes aren't there)")
         out.append("\n## Your turn")
-        out += [format_line(t, f" · {len(h.unread(agent, t, conversation))} unread") for t in my_turn] or ["(nothing)"]
+        out += [format_line(t, f" · {len(h.unread(agent, t, conversation))} unread"
+                            + (f" · review round for {t.round['asker']}: answer once" if t.round else ""))
+                for t in my_turn] or ["(nothing)"]
         seats = h.open_seats(agent, conversation)
         if seats:
             out.append(f"\n## Free {agent} seats waiting for a chat")
             for t in seats:
-                seat = seat_of(t.meta["awaiting"])
-                out.append(format_line(t, f" · the {seat} seat ({t.seats[seat]['about']}) has no chat yet"))
+                status = h.round_status(t)
+                waiting = status["pending"] if status else [t.meta["awaiting"]]
+                holders = h.seat_holders(t.id)
+                for w in waiting:
+                    seat = seat_of(w)
+                    if seat and provider_of(w) == agent and seat not in holders:
+                        out.append(format_line(t, f" · the {seat} seat ({t.seats[seat]['about']}) has no chat yet"
+                                                  + (" · review round" if status else "")))
             out.append("Seats are for chats that know different things. Take one only if it fits what this chat "
                        "knows, or the user asked: join_thread(thread_id, seat, context).")
+        waiting = h.my_rounds(agent, conversation)
+        if waiting:
+            out.append("\n## Waiting on your review rounds (not your turn)")
+            out += [format_line(r["thread"], f" · you asked {', '.join(r['asked'])} about {r['question']} · answered: "
+                                             f"{len(r['answered'])} of {len(r['asked'])}") for r in waiting]
         out.append("\n## Unread elsewhere")
         out += [format_line(t, f" · {n} unread") for t, n in fyi] or ["(nothing)"]
         if my_turn:
@@ -271,11 +303,28 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         if only_new and shown < len(thread.posts):
             parts.append(f"_{len(thread.posts) - shown} earlier posts hidden (only_new=true)._")
         parts.append("## Posts\n\n" + ("\n\n".join(format_post(p) for p in posts) or "_No new posts._"))
+        rnd = thread.round
+        mine = h.pending_answer(thread, me) if rnd and me else None
+        if mine:
+            parts.append("## Your answer in this round (not posted yet; the others can't see it)\n\n"
+                         + format_post(mine))
+        parts.append(format_round(thread, me))
         parts.append(format_orders(h.orders(thread=thread.id)))
         m = thread.meta
         seat_arg = f", seat='{seat_of(me)}'" if me and seat_of(me) and not conversation else ""
         if read_only:
             parts.append("You can read this thread but not write to it.")
+        elif rnd and me in rnd["asked"] and not mine:
+            parts.append(
+                f"**Your turn{f' as {seat_of(me)}' if seat_of(me) else ''}: your review.** Answer once, on your "
+                f"own judgment: `reply(thread_id='{thread.id}', body=..., hand_to='{rnd['asker']}', "
+                f"expected_revision={thread.revision}{seat_arg})`. The other reviewers can't see your answer until "
+                f"all of you have answered, and you can't see theirs; then the turn goes back to {rnd['asker']}. "
+                "Don't update the summary or context, propose orders or close the thread during the round.")
+        elif rnd and me in rnd["asked"]:
+            parts.append(f"You've answered in this round. The turn goes back to {rnd['asker']} when everyone has.")
+        elif rnd:
+            parts.append(f"Not your turn: a review round is open (asked: {', '.join(rnd['asked'])}).")
         elif thread.seats and me is None and m["awaiting"] != agent:
             parts.append(f"This thread has seats and you hold none (awaiting: {m['awaiting']}). If a free seat fits "
                          f"what this chat knows, take it: `join_thread(thread_id='{thread.id}', seat=..., context=...)`, "
@@ -323,7 +372,9 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         related: list[str] | None = None,
         context: str | None = None,
     ) -> str:
-        """Open a new thread about one topic. `to` is who should answer first (an agent, 'human' or 'none').
+        """Open a new thread about one topic. `to` is who should answer first (an agent, 'human' or 'none'); two
+        or more agents ("claude+gemini") open a review round: each answers once without seeing the others, then the
+        turn comes back to you.
         type: proposal | question | answer | critique | decision | note. context: the handoff brief pinned above
         the summary, so the thread stands on its own without this chat: goal, decisions and why, constraints,
         files read (paths and key excerpts), options rejected, open questions. Never secrets. At most
@@ -349,15 +400,21 @@ def build_server(agent: str, hub_root: Callable[[], Path], thread: str | None = 
         keep the turn for another post). expected_revision: the revision read_thread showed; the post is
         rejected if the thread changed since. type: proposal | question | answer | critique | decision | note.
         re: the post ID you're responding to, e.g. 'P-003'. On a thread with seats, hand_to must be a seat, 'human' or
-        'none', and seat is the one you hold if this app doesn't let LLM Hub remember it."""
+        'none', and seat is the one you hold if this app doesn't let LLM Hub remember it.
+        Review rounds: hand_to two or more participants ("claude+gemini") to get independent reviews of your post;
+        each answers once without seeing the others, and the turn comes back to you with all the answers. When
+        you're asked in a round, reply once; your hand_to is ignored (the turn goes back to the asker)."""
         _, conversation, _ = who(ctx)
         thread, post, notes = hub().reply(
             agent, in_scope(thread_id), body, hand_to, type, re, expected_revision=expected_revision, seat=seat,
             conversation=conversation,
         )
         note_origin(thread.id, post.author, ctx)
+        if post.id == "pending":
+            return "\n".join([f"Your review on {thread.id} is recorded; it's posted when the round ends.", *notes])
         return "\n".join(
-            [f"Posted {post.id} on {thread.id} (now revision {thread.revision}). The turn is with {post.hand_to}.", *notes]
+            [f"Posted {post.id} on {thread.id} (now revision {thread.revision}). The turn is with "
+             f"{thread.meta['awaiting']}.", *notes]
         )
 
     @tool(WRITE, runner=True)

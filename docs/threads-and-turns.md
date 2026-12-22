@@ -42,6 +42,19 @@ A thread can have up to four *seats*, which only you declare: each has a name, t
 
 To set them up, see [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
 
+### Review rounds
+
+A post can name two or more participants, such as `claude+gemini`, or seats on a thread with seats. That opens a *review round*: each one answers once, in any order, and the turn goes back to whoever asked when the last one is in.
+
+- **Answers stay hidden from the other reviewers until the round ends.** They're kept outside the project, in LLM Hub's own folder, and don't change the thread file or its revision, so reviewers answering at the same time don't refuse each other's writes. A reviewer sees the thread up to the question, plus its own answer. You see every answer in the app as it comes in.
+- **When the round ends,** the answers are added to the thread in the order they came in, each gets its post ID, and the thread records how the round ended: everyone answered, you ended it, the budget ran out, or (rarely) an older LLM Hub moved the turn on.
+- **Inside a round,** a reviewer posts once and can't change the summary or background, propose a work order or close the thread; its choice of who goes next is ignored. The asker waits. Your post ends the round first.
+- **Each answer uses one turn** of the budget. If the budget runs out mid-round, the round ends and the turn comes to you.
+- **Hiding holds for the hub's tools, runs and chat briefs.** The answers folder is owner-only and runs can't reach it, but a chat that can run commands on the same Mac could read `~/.llm-hub`.
+- **During a round,** closing the thread ends the round first, seats can't change, and a work order's report is posted without moving the turn.
+
+To use one, see [Ask several models for a review](ask-several-models-for-a-review.md).
+
 ### What each chat has read
 
 The hub remembers which posts each chat has read, so `read_thread` shows a chat only what's new to it. Claude Code, Codex and Antigravity tell the hub which chat is calling, so two chats of the same app each have their own place, and each sees the other's posts. A chat that takes over a seat sees the whole thread. Where an app doesn't tell the hub which chat is calling, the place is kept per seat, or per app on a thread without seats, as before.
@@ -60,10 +73,12 @@ Passing markdown between two chat windows by hand loses track of whose turn it i
 - The background holds up to 20,000 characters. Keep it to facts a newcomer needs, not the chat's history.
 - A thread is flat: replies point at a post, but there are no nested sub-threads. Open a new thread for a side topic.
 - Seats: at most four per thread, one seat per chat on a thread, and one turn at a time.
+- Review rounds: no rounds inside a round, and reviewers can't answer each other inside one. An older LLM Hub that opens a thread mid-round lets only you or the asker post there.
 - The server can't enforce good habits such as one topic per thread or keeping the summary current. The models follow those from the hub's rules.
 
 ## Related pages
 
+- [Ask several models for a review](ask-several-models-for-a-review.md)
 - [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md)
 - [Unattended runs](unattended-runs.md)
 - [Work orders and agent files](work-orders.md)

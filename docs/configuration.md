@@ -84,6 +84,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
 | `agy-runs/<id>/` | Where a Gemini run's turn starts: its `.agents/mcp_config.json` names only that thread's hub server. One per hub and thread. |
+| `rounds/<hub id>/T-0007.json`, `T-0007.log` | A review round's answers until the round ends, and the output of runs' review turns. Kept here, outside the project and owner-only (folders 0700, files 0600), so other reviewers can't read them; the answers file is removed when the round ends. |
 | `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
 ## Environment variables

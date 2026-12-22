@@ -699,10 +699,15 @@ def format_report(order: WorkOrder, spec: AgentDef, model: str, result: Result, 
 def post_to_thread(hub: Hub, thread_id: str, author: str, body: str, post_type: str = "note"):
     """Post a hub-written message on the order's thread, handing the turn to the human. The hub writes it, so it
     isn't held to the agents' turn rules and doesn't spend the thread's turn budget; the post says it was written
-    by LLM Hub."""
+    by LLM Hub. During a review round it keeps the turn with the round instead: the report is posted for everyone
+    (it holds nothing of the hidden answers), the round goes on, and the turn goes back to its asker as usual."""
     with hub._lock():
-        thread = hub.get(thread_id)
-        post, _ = hub._append_post(thread, author, body, HUMAN, post_type, None, count_turn=False)
+        thread = hub._load(thread_id)
+        if thread.round:
+            post, _ = hub._append_post(thread, author, body, thread.meta["awaiting"], post_type, None,
+                                       count_turn=False, keep_round=True)
+        else:
+            post, _ = hub._append_post(thread, author, body, HUMAN, post_type, None, count_turn=False)
     return post
 
 

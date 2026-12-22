@@ -98,6 +98,15 @@ Some threads have seats the human declared, such as `backend` (claude) and `revi
 - **Take a seat another chat holds only when the user asks you to.** It replaces that chat. The inbox lists only free seats.
 - If a tool says another chat holds your seat, you were replaced. Tell the user instead of taking the seat back on your own.
 
+## Review rounds: independent reviews from several at once
+
+When the user asks for several reviews of the same thing ("ask Claude and GPT to review this; you decide"), open a review round: post your proposal with `hand_to` naming all the reviewers joined by `+`, such as `hand_to="claude+gpt"` (on a thread with seats, the seats: `"web+data"`). You can also open a thread that way with `create_thread(to="claude+gpt")`.
+
+- **Each reviewer answers once, without seeing the others' answers.** When the last one has answered, all the answers are posted and the turn comes back to you. Then weigh them and decide: reply, `update_summary`, or `resolve`.
+- **While your round is open, wait.** You can't post on that thread until it ends. The human can end it early from the app; the thread then says who hadn't answered.
+- **When you're asked in a round,** `read_thread` says so ("your review"). Give your own, independent review in one `reply` with `hand_to` set to the asker. Your `hand_to` can't send the turn anywhere else, and you can't post again, reply to another reviewer, change the summary or context, propose a work order or resolve until the round ends. `read_thread` shows your own answer as pending until then.
+- **Use a round for independent reviews with one decider,** not for a discussion: reviewers can't answer each other inside it. For back and forth, hand the turn to one participant at a time.
+
 ## Writing good posts
 
 - **Lead with your position**, then your reasons. No preamble, no pleasantries.
