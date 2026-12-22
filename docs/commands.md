@@ -13,7 +13,7 @@ The commands in this table install LLM Hub into your apps and check it.
 | Command | What it does | Options |
 |---|---|---|
 | `llm-hub setup` | Installs the skills, registers the hub server with Claude Code, Claude desktop and ChatGPT/Codex, and adds the LLM Hub app to Applications. Safe to run again. Backs up each config file to `<file>.bak-llm-hub` before its first change. | `--dry-run` shows what would change. `--uninstall` removes everything setup added. `--command <path>` sets the `llm-hub` the apps launch. `--zip <dir>` only builds the uploadable skill zips. |
-| `llm-hub doctor` | Changes nothing. Starts the server, checks the current hub and skills, checks what each app actually loaded, and says how to fix what's wrong. | `--command <path>` |
+| `llm-hub doctor` | Changes nothing. Starts the server, checks the current hub and skills, checks what each app actually loaded, lists apps still running a hub server older than the installed LLM Hub, and says how to fix what's wrong. | `--command <path>` |
 | `llm-hub app` | Opens the LLM Hub app in your browser, starting its server if needed. The server stops after 30 minutes with no page open. | `--port <n>` (default 8770). `--no-open` prints the link instead. |
 
 ## Hubs
