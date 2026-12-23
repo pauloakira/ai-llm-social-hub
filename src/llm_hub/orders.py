@@ -39,12 +39,13 @@ from .store import HubError, normalize_thread_id, slugify
 # ---------- agent files ----------
 
 MODELS = ("claude", "gpt")  # which CLI runs an agent: Claude Code (`claude -p`) or Codex (`codex exec`)
+REVIEWERS = ("claude", "gpt", "gemini")  # who may review an agent's change; gemini reviews through `agy`, with no tools
 DEFAULT_AGENT = "default"
 AGENT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 MAX_BUDGET_TURNS = 200
 MAX_BUDGET_MINUTES = 600
 INSTRUCTIONS_LIMIT = 20_000
-AGENT_KEYS = {"name", "description", "model", "repository", "base_branch", "max_turns", "max_minutes"}
+AGENT_KEYS = {"name", "description", "model", "reviewer", "repository", "base_branch", "max_turns", "max_minutes"}
 
 
 @dataclass
@@ -61,6 +62,7 @@ class AgentDef:
     max_minutes: int | None = None
     path: Path | None = None
     source: str = "built-in"  # project | user | built-in
+    reviewer: str | None = None  # who reviews its change; None: the other of claude and gpt, as before
 
 
 def user_agents_dir() -> Path:
@@ -127,6 +129,12 @@ def parse_agent(text: str, path: Path | None = None, source: str = "built-in", b
                        "command-line tool down the way it does Claude Code and Codex. Use claude or gpt.")
     if model not in MODELS:
         raise HubError(f"{where}: model must be one of {', '.join(MODELS)}.")
+    reviewer = str(meta.get("reviewer") or "").strip() or None
+    if reviewer is not None and reviewer not in REVIEWERS:
+        raise HubError(f"{where}: reviewer must be one of {', '.join(REVIEWERS)}, or left out.")
+    if reviewer == model:
+        raise HubError(f"{where}: reviewer must be a different model from the agent's own ({model}), so the change "
+                       "gets a second opinion.")
     instructions = body.strip()
     if not instructions:
         raise HubError(f"{where}: write the agent's instructions below the header.")
@@ -139,7 +147,7 @@ def parse_agent(text: str, path: Path | None = None, source: str = "built-in", b
         base_branch=str(meta.get("base_branch") or "").strip() or None,
         max_turns=_budget(meta.get("max_turns"), "max_turns", MAX_BUDGET_TURNS, where),
         max_minutes=_budget(meta.get("max_minutes"), "max_minutes", MAX_BUDGET_MINUTES, where),
-        path=path, source=source,
+        path=path, source=source, reviewer=reviewer,
     )
 
 
@@ -183,7 +191,7 @@ def get_agent(hub_root: Path, name: str) -> AgentDef:
 
 # ---------- writing agent files (the app's agent editor; never the MCP server or a run) ----------
 
-AGENT_FIELDS = ("name", "description", "model", "repository", "base_branch", "max_turns", "max_minutes")
+AGENT_FIELDS = ("name", "description", "model", "reviewer", "repository", "base_branch", "max_turns", "max_minutes")
 WRITABLE_SOURCES = ("project", "user")
 SOURCE_LABELS = {"project": "this project", "user": "all projects", "built-in": "built-in"}
 
@@ -480,8 +488,9 @@ def parse_order(text: str, path: Path | None = None) -> WorkOrder:
 
 
 def agent_fingerprint(agent: AgentDef) -> str:
-    """sha256 over what an agent changes about a run: its name, model, instructions and default turn and time
-    limits (used when the order sets none). Taken from the parsed file, so reformatting it (header order, quoting,
+    """sha256 over what an agent changes about a run: its name, model, instructions, default turn and time
+    limits (used when the order sets none) and, when it names one, its reviewer (an agent without one keeps the
+    fingerprint it had before reviewers could be chosen, so its approved orders still run). Taken from the parsed file, so reformatting it (header order, quoting,
     trailing spaces, extra blank lines) doesn't change it. Not included: the description (never reaches the agent),
     the default folder and branch (copied into the order before approval), and which file it came from (an
     identical copy elsewhere runs the same way)."""
@@ -489,6 +498,8 @@ def agent_fingerprint(agent: AgentDef) -> str:
     instructions = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
     what = {"name": agent.name, "model": agent.model, "instructions": instructions,
             "max_turns": agent.max_turns, "max_minutes": agent.max_minutes}
+    if agent.reviewer:
+        what["reviewer"] = agent.reviewer
     canonical = json.dumps(what, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
