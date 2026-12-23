@@ -469,8 +469,87 @@ def branch_name(order: WorkOrder) -> str:
     return f"llm-hub/{order.id.lower()}-{slugify(order.title)[:40]}".rstrip("-")
 
 
-def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str]:
-    """A new worktree and branch for the order. Returns (path, branch, base branch, base commit)."""
+@dataclass(frozen=True)
+class GitPin:
+    """The worktree's own git folder, recorded when the hub made the worktree. Every git command the hub runs for the
+    order afterwards uses it (GIT_DIR and GIT_WORK_TREE), never git's discovery through the worktree's `.git` file,
+    which the agent could rewrite to point at a git folder of its own, whose config would then apply."""
+
+    worktree: Path
+    gitdir: Path  # <repository>/.git/worktrees/<name>
+    gitfile: str  # the worktree's .git file as git wrote it
+
+    def env(self) -> dict[str, str]:
+        return {**GIT_ENV, "GIT_DIR": str(self.gitdir), "GIT_WORK_TREE": str(self.worktree)}
+
+
+# The hub's diffs are the plain text change: no external diff programs or text conversions from git config.
+NO_DRIVERS = ("--no-ext-diff", "--no-textconv")
+GIT_FILE_CHANGED = ("The worktree's .git file, its link to the repository, was changed during the run. LLM Hub "
+                    "stopped there: it runs no git command on a worktree whose link was changed, so {what}. Don't use "
+                    "anything from the worktree without reviewing it first: {path}")
+NESTED_REPOSITORY = ("The agent left a git repository inside the worktree ({where}). LLM Hub doesn't commit nested "
+                     "repositories, so it stopped before committing anything. Review the worktree before using any of "
+                     "it: {path}")
+
+
+def pin_worktree(repo: Path, worktree: Path) -> GitPin:
+    """Record the git folder of a worktree the hub has just made (before any agent ran in it)."""
+    gitfile = worktree / ".git"
+    text = gitfile.read_text() if gitfile.is_file() and not gitfile.is_symlink() else ""
+    target = text.strip().removeprefix("gitdir:").strip() if text.startswith("gitdir:") else ""
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)).resolve()
+    gitdir = Path(target).resolve() if target else None
+    if gitdir is None or gitdir.parent != common / "worktrees" or not gitdir.is_dir():
+        raise HubError(f"The new worktree {worktree} doesn't link to {repo}'s git folder as expected, so the order "
+                       "didn't run.")
+    return GitPin(worktree=worktree.resolve(), gitdir=gitdir, gitfile=text)
+
+
+def pin_problem(pin: GitPin, what: str = "nothing more was done") -> str | None:
+    """A sentence for the report when the worktree's .git file isn't the one git wrote, else None."""
+    gitfile = pin.worktree / ".git"
+    try:
+        same = gitfile.is_file() and not gitfile.is_symlink() and gitfile.read_text() == pin.gitfile
+    except OSError:
+        same = False
+    if same and pin.gitdir.is_dir():
+        return None
+    return GIT_FILE_CHANGED.format(what=what, path=pin.worktree)
+
+
+def nested_repositories(pin: GitPin, limit: int = 5) -> list[str]:
+    """Folders inside the worktree (below its top) holding a `.git` of their own that git doesn't ignore: `git add -A`
+    would record them as embedded repositories, and git would look inside them, with their own config."""
+    found: list[str] = []
+    for folder, dirs, files in os.walk(pin.worktree):
+        here = Path(folder)
+        if here != pin.worktree and (".git" in dirs or ".git" in files):
+            found.append(str(here.relative_to(pin.worktree)) + "/")
+        if ".git" in dirs:
+            dirs.remove(".git")  # never look inside a git folder
+    if not found:
+        return []
+    out = subprocess.run(["git", "check-ignore", "--stdin"], cwd=pin.worktree, input="\n".join(found) + "\n",
+                         capture_output=True, text=True, timeout=60, env={**os.environ, **pin.env()})
+    ignored = set(out.stdout.splitlines()) if out.returncode in (0, 1) else set()
+    return [f for f in found if f not in ignored][:limit]
+
+
+def pinned_git(pin: GitPin, *args: str, check: bool = True, timeout: int = 120,
+               what: str = "nothing more was done") -> str:
+    """git for the order's worktree, through the git folder the hub recorded; refused if the .git file changed."""
+    if problem := pin_problem(pin, what):
+        raise HubError(problem)
+    out = subprocess.run(["git", *args], cwd=pin.worktree, capture_output=True, text=True, timeout=timeout,
+                         env={**os.environ, **pin.env()})
+    if check and out.returncode != 0:
+        raise HubError(f"git {' '.join(args[:2])} failed: {(out.stderr or out.stdout).strip()[:500]}")
+    return out.stdout.strip()
+
+
+def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str, GitPin]:
+    """A new worktree and branch for the order. Returns (path, branch, base branch, base commit, its git pin)."""
     if not git("rev-parse", "--is-inside-work-tree", cwd=repo, check=False) == "true":
         raise HubError(f"{repo} isn't a git repository.")
     base = order.base_branch or default_branch(repo)
@@ -483,7 +562,8 @@ def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str]:
         raise HubError(f"{path} already exists. Remove it (git worktree remove) and run the order again.")
     path.parent.mkdir(parents=True, exist_ok=True)
     git("worktree", "add", "--quiet", "--no-track", "-b", branch, str(path), ref, cwd=repo)
-    return path.resolve(), branch, base, git("rev-parse", "HEAD", cwd=path)
+    pin = pin_worktree(repo, path)
+    return pin.worktree, branch, base, pinned_git(pin, "rev-parse", "HEAD"), pin
 
 
 def write_check_script(worktree: Path, command: str) -> Path:
@@ -497,13 +577,19 @@ def write_check_script(worktree: Path, command: str) -> Path:
     return path
 
 
-def commit_changes(worktree: Path, order: WorkOrder, model: str) -> bool:
-    """Commit everything the agent left in the worktree. Returns whether there was anything to commit."""
-    git("add", "-A", cwd=worktree)
-    if not git("status", "--porcelain", cwd=worktree):
+def commit_changes(pin: GitPin, order: WorkOrder, model: str) -> bool:
+    """Commit everything the agent left in the worktree. Returns whether there was anything to commit. Refused when
+    the worktree's .git file changed or the agent left a git repository inside it."""
+    what = "nothing the agent did was committed"
+    if problem := pin_problem(pin, what):
+        raise HubError(problem)
+    if nested := nested_repositories(pin):
+        raise HubError(NESTED_REPOSITORY.format(where=", ".join(nested), path=pin.worktree))
+    pinned_git(pin, "add", "-A", what=what)
+    if not pinned_git(pin, "status", "--porcelain", what=what):
         return False
-    git("commit", "--quiet", "--no-verify", "-m", f"{order.title}\n\nLLM Hub work order {order.id} from thread "
-        f"{order.thread}, carried out by the {order.agent} agent ({model}).", cwd=worktree)
+    pinned_git(pin, "commit", "--quiet", "--no-verify", "-m", f"{order.title}\n\nLLM Hub work order {order.id} from "
+               f"thread {order.thread}, carried out by the {order.agent} agent ({model}).", what=what)
     return True
 
 
@@ -638,17 +724,19 @@ def gh_problem() -> str | None:
     return None if signed_in else "GitHub's command-line tool, gh, isn't signed in. Run: gh auth login"
 
 
-def open_pull_request(worktree: Path, order: WorkOrder, branch: str, base: str, report: str) -> str:
-    """Push the branch and open a pull request; returns its URL."""
-    git("push", "--quiet", "--no-verify", "-u", "origin", f"{branch}:{branch}", cwd=worktree, timeout=300)
+def open_pull_request(pin: GitPin, order: WorkOrder, branch: str, base: str, report: str) -> str:
+    """Push the branch and open a pull request; returns its URL. gh finds the repository through git, so it gets the
+    same pinned git folder."""
+    pinned_git(pin, "push", "--quiet", "--no-verify", "-u", "origin", f"{branch}:{branch}", timeout=300,
+               what="nothing was pushed")
     body = (f"Work order **{order.id}** from LLM Hub thread **{order.thread}**"
             + (f" (proposed in {order.proposed_in})" if order.proposed_in else "") + ".\n\n"
             f"## Goal\n\n{order.goal}\n\n## Acceptance check\n\n{order.check.description}\n\n"
             f"```\n{order.check.command}\n```\n\nThe hub ran it after the agent finished, and it passed.\n\n"
             f"<details><summary>Run report</summary>\n\n{report}\n\n</details>\n")
     out = subprocess.run([find_gh() or "gh", "pr", "create", "--base", base, "--head", branch, "--title", order.title,
-                          "--body", body], cwd=worktree, capture_output=True, text=True, timeout=120,
-                         env={**os.environ, **GIT_ENV})
+                          "--body", body], cwd=pin.worktree, capture_output=True, text=True, timeout=120,
+                         env={**os.environ, **pin.env()})
     if out.returncode != 0:
         raise HubError(f"gh pr create failed: {(out.stderr or out.stdout).strip()[:500]}")
     urls = re.findall(r"https://\S+/pull/\d+", out.stdout)
@@ -816,15 +904,17 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     turns = order.budget.turns or spec.max_turns or DEFAULT_TURNS
     minutes = order.budget.minutes or spec.max_minutes or DEFAULT_MINUTES
     worktree: Path | None = None
+    pin: GitPin | None = None
     branch = base = base_commit = ""
     result: Result
     try:
         update()
         log(f"--- {oid} · {order.title} · agent {spec.name} ({spec.model}) · {turns} turns, {minutes} minutes ---")
-        worktree, branch, base, base_commit = make_worktree(repo, order)
+        worktree, branch, base, base_commit, pin = make_worktree(repo, order)
         log(f"worktree {worktree} on {branch} from {base} ({base_commit[:10]})")
         hub.update_order(oid, status="running", extra={"run": {
             "branch": branch, "base": base, "base_commit": base_commit, "worktree": str(worktree),
+            "gitdir": str(pin.gitdir),
             "model": spec.model, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}})
         update(phase="agent", worktree=str(worktree), branch=branch)
 
@@ -852,9 +942,9 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
             stopped_by = "agent error"
         update(turns=outcome.turns)
 
-        changed = commit_changes(worktree, order, spec.model)
-        diffstat = git("diff", "--stat", base_commit, "HEAD", cwd=worktree) if changed else ""
-        names = git("diff", "--name-only", base_commit, "HEAD", cwd=worktree).splitlines() if changed else []
+        changed = commit_changes(pin, order, spec.model)
+        diffstat = pinned_git(pin, "diff", *NO_DRIVERS, "--stat", base_commit, "HEAD") if changed else ""
+        names = pinned_git(pin, "diff", *NO_DRIVERS, "--name-only", base_commit, "HEAD").splitlines() if changed else []
         result = Result(status="failed", reason="", stopped_by=stopped_by, outcome=outcome, diffstat=diffstat,
                         changed=names)
         if stopped_by == "stopped":
@@ -889,6 +979,9 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
         result = Result(status="failed", reason=reason, stopped_by="setup")
     finally:
         signal.signal(signal.SIGTERM, previous)
+    if result.status == "passed" and pin and (problem := pin_problem(pin, "nothing was pushed")):
+        log("the worktree's .git file changed after the commit")  # by the check: it runs in the worktree
+        result.status, result.reason = "failed", problem
 
     # Record the result, then the pull request, then the report (which links the pull request).
     hub.update_order(oid, status=result.status)
@@ -905,7 +998,7 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
         else:
             update(phase="pull request")
             try:
-                result.pr_url = open_pull_request(worktree, order, branch, base, report)
+                result.pr_url = open_pull_request(pin, order, branch, base, report)
                 log(f"pull request: {result.pr_url}")
             except (HubError, OSError, subprocess.TimeoutExpired) as exc:
                 result.pr_note = f"couldn't be opened: {exc}"
@@ -923,9 +1016,13 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     other = next((d for name, d in drivers.items() if name != spec.model and d.exe), None)
     if reviewer and other and result.changed and not stopping[0]:
         update(phase="review")
-        diff = git("diff", base_commit, "HEAD", cwd=worktree)
+        try:
+            diff = pinned_git(pin, "diff", *NO_DRIVERS, base_commit, "HEAD", what="it wasn't reviewed") if pin else ""
+        except HubError as exc:
+            log(f"no review: {exc}")
+            diff = ""
         log(f"review by {other.model}")
-        text = review(other, order, diff, result, log)
+        text = review(other, order, diff, result, log) if diff else None
         if text:
             body = (f"**Review of {order.id} · {order.title}** by {other.model}, in a fresh session given only the "
                     f"diff and the acceptance check. The writer isn't bound to apply it.\n\n{text}")
