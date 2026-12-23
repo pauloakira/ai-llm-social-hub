@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 14 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Work orders and agent files
 
@@ -126,6 +126,13 @@ What happens, in order:
 If a run can't start, for example because the order's branch already exists or `gh` isn't signed in, nothing runs and the order stays approved. The card and `llm-hub order status` say why. Fix it and select **Run** again.
 
 Every git command the hub runs after the agent ignores git hooks and fsmonitor, and the push uses `--no-verify`, so hooks the agent wrote (for example in a tracked `.husky/` or `.githooks/` folder) never run.
+
+The hub's git commands for an order (commit, diff, push, and the pull request) also always use the worktree's git folder that the hub recorded when it made the worktree, inside your project's `.git` folder, never one the worktree points at by the time the agent is done. Two things stop a run before anything is committed, with the order failed and the reason in the report:
+
+- the worktree's `.git` file, its link to your project, isn't the one git wrote;
+- the agent left a git repository of its own inside the worktree, outside folders your `.gitignore` ignores.
+
+If the check changes the `.git` file, the order fails and nothing is pushed. An order doesn't start at all when the project's git folder is in a temporary folder the agent's commands can write (all of `/tmp` and `/var/tmp` for Codex, Claude Code's own `/tmp/claude-<number>` for Claude Code); move the project under your home folder first. The diffs in the report and the review are the plain change, without external diff programs.
 
 The run report and the review are written by LLM Hub. They don't count toward the thread's turn limit.
 

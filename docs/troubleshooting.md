@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Troubleshooting LLM Hub
 
@@ -277,6 +277,18 @@ LLM Hub opens pull requests with GitHub's command-line tool, `gh`. Install it wi
 ### The check passed but there's no pull request
 
 The report says why under **Pull request**. Usually the project's `origin` isn't on GitHub, or your `gh` account can't write to it (`gh auth status`). The branch is kept: push it and open the pull request yourself.
+
+### "Orders can't run for a project kept in a temporary folder"
+
+The project is in a temporary folder such as `/tmp` or `/var/tmp`. The agent's commands may write there, so they could change the project's own git settings, which LLM Hub's git commands follow. Nothing ran and the order is still approved. Move the project, for example to a folder under your home folder, and select **Run** again. Claude Code's commands can write only its own temporary folder (`/tmp/claude-<number>`); Codex's can write all of `/tmp` and `/var/tmp`.
+
+### "The worktree's .git file, its link to the repository, was changed during the run"
+
+Something in the run, the agent or the check, changed or replaced the worktree's `.git` file, which tells git where the worktree's history is. LLM Hub runs no git command on such a worktree, so nothing was committed or pushed (the message says which). Don't use the worktree's contents without reading them first, and don't run git commands inside it: look at the files from Finder or an editor. To clean up, from the project folder: `git worktree remove --force <worktree path>`, then `git branch -D <branch>`. To try again, propose the order again; an agent that does this repeatedly needs different instructions.
+
+### "The agent left a git repository inside the worktree"
+
+The agent created a folder with its own `.git` inside the worktree, for example by running `git init` or `git clone` there. LLM Hub doesn't commit nested repositories, so it stopped before committing anything. Review the worktree, then clean up as in the entry above. If the work really needs another repository's code, put it in the project first, or have the order's goal say not to clone anything.
 
 ### The agent says it couldn't open a file or reach a website
 
