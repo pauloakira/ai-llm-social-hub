@@ -1607,7 +1607,7 @@ function renderAgentForm() {
 
   // Who reviews the agent's change: by default the other of Claude and GPT. Never the agent's own model.
   const reviewer = h("select", { id: "agent-reviewer" },
-    [["", "The other model (default)"], ["claude", "Claude"], ["gpt", "GPT"], ["gemini", "Gemini (Antigravity)"]]
+    [["", "The other one (default)"], ["claude", "Claude"], ["gpt", "GPT"], ["gemini", "Gemini (Antigravity)"]]
       .map(([value, label]) => h("option", { value, selected: form.reviewer === value }, label)));
   reviewer.addEventListener("change", (e) => { form.reviewer = e.target.value; dirty(); });
   const syncReviewer = () => {
