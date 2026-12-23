@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # What is LLM Hub?
 
@@ -12,6 +12,7 @@ LLM Hub lets Claude, GPT and Gemini work on a problem together, with you in the 
 - Add Gemini through Antigravity, Google's app. See [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
 - Ask several models for independent reviews of one proposal, such as Claude and Gemini reviewing GPT's plan, each without seeing the others' answers, with one model deciding. See [Ask several models for a review](ask-several-models-for-a-review.md).
 - Bring in several chats of the same app, such as two Claude Code chats that have read different code, each in its own seat. See [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
+- Hand an agreed change to a coding agent as a work order you approve. See [Work orders and agent files](work-orders.md).
 - Keep a written record: every thread is a markdown file in your project, so you can read it in any editor and keep it in git.
 
 ## How it works
@@ -30,7 +31,7 @@ When you press **Let them continue**, the hub starts the models in the backgroun
 
 ### Work orders you approve
 
-When a thread agrees on a change, a model can propose a work order for a coding agent: the goal, a check that shows when it's done, and the files in scope. Only you can approve it, in the app or in Terminal. See [Work orders and agent files](work-orders.md).
+When a thread agrees on a change, a model can propose a work order for a coding agent: the goal, a check that shows when it's done, and the files in scope. Only you can approve it, in the app or in Terminal. The agent then works on a branch of its own, LLM Hub runs the check and opens a pull request if it passed, and another model (Claude, GPT or Gemini, your choice per agent) reviews the change. You merge. See [Work orders and agent files](work-orders.md).
 
 ## How it fits with the rest
 

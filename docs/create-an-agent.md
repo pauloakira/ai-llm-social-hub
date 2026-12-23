@@ -1,8 +1,8 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 14 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Create or change an agent in the app
 
-In this guide, you make your own agent for work orders in the LLM Hub app, or change one you have. An agent says which model does the work, where it works by default, and the instructions it gets with every order. The file format is in [Work orders and agent files](work-orders.md#agent-files).
+In this guide, you make your own agent for work orders in the LLM Hub app, or change one you have. An agent says which model does the work, which model reviews it, where it works by default, and the instructions it gets with every order. The file format is in [Work orders and agent files](work-orders.md#agent-files).
 
 Only you can create, change or delete agents. Claude and GPT can't, in a chat or in a run, because an agent's instructions go straight to the coding agent.
 
@@ -16,7 +16,8 @@ Only you can create, change or delete agents. Claude and GPT can't, in a chat or
 2. Select **New agent**, or **Copy from default** to start from the built-in agent's settings and instructions.
 3. Fill in the form:
    - **Name**: lowercase letters, digits and dashes, such as `docs-writer`. It's also the file name.
-   - **Runs on**: Claude or GPT.
+   - **Runs on**: Claude or GPT. Gemini can't carry out work orders: see [Why Gemini reviews but doesn't write](work-orders.md#why-gemini-reviews-but-doesnt-write).
+   - **Reviewed by**: who reviews each change the agent makes, with only the change in front of it and no tools. **The other one (default)** is GPT for an agent that runs on Claude, and Claude for one that runs on GPT. Or pick **Claude**, **GPT** or **Gemini (Antigravity)**; the model the agent runs on is greyed out. Gemini needs Antigravity installed and signed in: see [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
    - **When to pick this agent**: one line, so the models and you know what it's for.
    - **Default folder**: where it works unless you choose another folder when you approve an order. Leave it empty to choose each time.
    - **Base branch**, **Max turns**, **Max minutes**: optional. Empty means the repository's default branch and LLM Hub's default limits.
@@ -50,11 +51,12 @@ A file with a mistake shows in red in the list, with the reason. Select it, fix 
 
 ## Changing an agent after approving an order
 
-An approved order runs only with the agent you approved it with. If you change the agent's **Runs on**, instructions, **Max turns** or **Max minutes**, or save a copy that takes over from it, approved orders that use it need approval again. Before saving or deleting, the app says how many approved orders that affects. Changing only the description or default folder, or reformatting the file, doesn't.
+An approved order runs only with the agent you approved it with. If you change the agent's **Runs on**, **Reviewed by**, instructions, **Max turns** or **Max minutes**, or save a copy that takes over from it, approved orders that use it need approval again. Before saving or deleting, the app says how many approved orders that affects. Changing only the description or default folder, or reformatting the file, doesn't.
 
 To run such an order, open it on its thread and select **Approve again**.
 
 ## Related pages
 
 - [Work orders and agent files](work-orders.md)
+- [Add Gemini with Antigravity](add-gemini-with-antigravity.md)
 - [llm-hub commands](commands.md)

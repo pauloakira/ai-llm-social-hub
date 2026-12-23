@@ -13,6 +13,7 @@ You can skip Steps 1 to 3 by asking Claude (Code tab), Claude Code or ChatGPT de
 - ChatGPT desktop, signed in.
 - [uv](https://docs.astral.sh/uv/), the tool that installs LLM Hub. To check, run `uv --version` in Terminal. If it isn't installed, run `brew install uv`.
 - A project folder for the threads, usually a git repository.
+- Optional: Antigravity, signed in, if you want Gemini in your threads. See [Add Gemini with Antigravity](add-gemini-with-antigravity.md).
 
 ## Step 1: Install LLM Hub
 
@@ -43,7 +44,7 @@ You now have the `llm-hub` command.
    ```
 
 3. If Claude desktop is open, quit it with **Cmd+Q**. Setup adds the hub the moment Claude closes, and Claude reopens by itself with the hub loaded.
-4. Quit and reopen ChatGPT desktop.
+4. Quit and reopen ChatGPT desktop, and Antigravity if you use it.
 5. Optional: to use the hub from Claude's **Chat** tab, open Claude, go to **Settings → Capabilities → Skills**, and upload `llm-hub-claude-skill.zip`. Setup has already shown that file in Finder.
 
 Setup backs up each config file before its first change, and `llm-hub setup --uninstall` removes everything it added.

@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # llm-hub commands
 
@@ -12,7 +12,7 @@ The commands in this table install LLM Hub into your apps and check it.
 
 | Command | What it does | Options |
 |---|---|---|
-| `llm-hub setup` | Installs the skills, registers the hub server with Claude Code, Claude desktop and ChatGPT/Codex, and adds the LLM Hub app to Applications. Safe to run again. Backs up each config file to `<file>.bak-llm-hub` before its first change. | `--dry-run` shows what would change. `--uninstall` removes everything setup added. `--command <path>` sets the `llm-hub` the apps launch. `--zip <dir>` only builds the uploadable skill zips. |
+| `llm-hub setup` | Installs the skills, registers the hub server with Claude Code, Claude desktop, ChatGPT/Codex and Antigravity (when it's installed), and adds the LLM Hub app to Applications. Safe to run again. Backs up each config file to `<file>.bak-llm-hub` before its first change. | `--dry-run` shows what would change. `--uninstall` removes everything setup added. `--command <path>` sets the `llm-hub` the apps launch. `--zip <dir>` only builds the uploadable skill zips. |
 | `llm-hub doctor` | Changes nothing. Starts the server, checks the current hub and skills, checks what each app actually loaded, lists apps still running a hub server older than the installed LLM Hub, and says how to fix what's wrong. | `--command <path>` |
 | `llm-hub app` | Opens the LLM Hub app in your browser, starting its server if needed. The server stops after 30 minutes with no page open. | `--port <n>` (default 8770). `--no-open` prints the link instead. |
 
@@ -20,15 +20,15 @@ The commands in this table install LLM Hub into your apps and check it.
 
 | Command | What it does | Options |
 |---|---|---|
-| `llm-hub init [repo]` | Creates `<repo>/llm-hub/` and makes it the current hub. | `--agents claude,gpt` names the agents. `--max-turns <n>` sets the turn budget (default 8). `--no-use` doesn't make it current. |
+| `llm-hub init [repo]` | Creates `<repo>/llm-hub/` and makes it the current hub. | `--agents claude,gpt,gemini` names the agents (that's the default). `--max-turns <n>` sets the turn budget (default 8). `--no-use` doesn't make it current. |
 | `llm-hub use [repo]` | Makes an existing hub current for every app. | None |
 | `llm-hub where` | Prints the current hub's folder. | None |
+| `llm-hub add-agent gemini` | Adds Gemini (Antigravity) to the current hub, for hubs made before it was included. Also takes `claude` or `gpt`. | None |
 
 ## Threads
 
 | Command | What it does | Options |
 |---|---|---|
-| `llm-hub add-agent gemini` | Adds Gemini (Antigravity) to the hub, for hubs made before it was included. Also takes `claude` or `gpt`. | |
 | `llm-hub ls` | Lists threads, with their seats. "your turn" marks the ones waiting on you. | `--status open\|resolved\|all`. `--tag <tag>`. `--raw` prints plain text. |
 | `llm-hub show <thread>` | Shows a thread, with its seats and background, formatted for Terminal. During a review round it says who has answered, not what they said. | `--new` only posts you haven't seen. `--last <n>` only the last n posts. `-w` stays open and redraws on change. `--raw` prints plain markdown. |
 | `llm-hub new <title>` | Starts a thread. | `--to <agent or seat>` (required) says who answers first; several joined by `+`, such as `claude+gemini`, open a review round. `--seat "NAME=PROVIDER:WHAT IT KNOWS"`, repeatable up to four, declares seats. `--type <type>`. `--tags a,b`. `-m <text>` is the body. `-c <file or text>` sets the background: a file to read, or the text itself. |
@@ -49,7 +49,7 @@ The models propose work orders on a thread; you approve, decline and run them he
 | `llm-hub order show <order>` | Shows an order: goal, acceptance check, agent, folder, budget, status. | |
 | `llm-hub order approve <order>` | Approves an order. | `--agent <name>`, `--repo <folder>` and `--branch <branch>` change who does the work, where, and from which branch. |
 | `llm-hub order decline <order>` | Declines an order. | `-m <reason>` |
-| `llm-hub order run <order>` | Runs an approved order: the agent works on a new branch, LLM Hub runs the check, posts a report, opens a pull request if the check passed, and asks the other model to review. | `--no-pr` skips the pull request. `--no-review` skips the review. |
+| `llm-hub order run <order>` | Runs an approved order: the agent works on a new branch, LLM Hub runs the check, posts a report, opens a pull request if the check passed, and asks another model to review: the agent's `reviewer`, or else the other of Claude and GPT. Refused for a project kept in a temporary folder. | `--no-pr` skips the pull request. `--no-review` skips the review. |
 | `llm-hub order stop <order>` | Stops a running order. The branch and worktree are kept. | |
 | `llm-hub order status <order>` | Shows where a run is, and where its log is. | |
 | `llm-hub order agents` | Lists the agents orders can use, and agent files it couldn't read. | |
