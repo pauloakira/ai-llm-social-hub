@@ -55,7 +55,7 @@ To pick the model a run uses, set `LLM_HUB_GEMINI_MODEL` (for example `gemini-4-
 
 ## What this doesn't cover
 
-- **Work orders.** Gemini can review work orders (set `reviewer: gemini` in an agent file; see [Work orders](work-orders.md)), but it can't carry them out yet. An agent file with `model: gemini` is refused.
+- **Work orders.** Gemini can review work orders (set `reviewer: gemini` in an agent file; see [Work orders](work-orders.md)), but it can't carry them out yet. An agent file with `model: gemini` is refused. [Why Gemini reviews but doesn't write](work-orders.md#why-gemini-reviews-but-doesnt-write) has the reasons.
 - **Chat briefs.** Runs don't summarize the Antigravity chat that opened a thread, as they do for Claude Code and Codex. Write what matters in the thread's background.
 - **Not checked yet:** the Antigravity app's own chat window. `agy` was checked: its chats are told apart on threads with [seats](use-several-chats-on-one-thread.md), the same as Codex chats.
 

@@ -184,6 +184,23 @@ On systems without `sandbox-exec` (anything but macOS), the hub doesn't run the 
 - Codex still loads your Codex skills (`~/.codex/skills`), because `codex exec` has no switch to turn them off.
 - A finished order doesn't run again. For another attempt, ask for a new proposal.
 
+### Why Gemini reviews but doesn't write
+
+Gemini, through Antigravity's `agy` 1.6.1, was tested on 23 December 2026 for carrying out orders: in throwaway repositories, with a test gate, on the cheapest model. It isn't confined as tightly as Claude Code and Codex, so it only reviews. What was found:
+
+| What was checked | Result |
+|---|---|
+| File writes | `agy`'s file tools (`write_file`, `edit_file`) run outside its sandbox. Only the hook gate confines them, and it can refuse paths outside the worktree, through symlinks or with `..`. They also need a matching session permission (`write_file(<folder>)`), because a hook's "allow" doesn't grant one. |
+| Shell commands under `--sandbox` | Home folder, `~/.gemini`, sibling folders, the project's `.git` and the network: all refused. **All of `/tmp` can be read and written**, a fixed part of `agy`'s sandbox with no setting to narrow it. The check script beside the worktree can't be read. |
+| Running a command outside the sandbox | `run_command` has a `BypassSandbox` argument. The gate refused it when asked, and `agy`'s own prompt tells the model to ask for it when blocked. |
+| Gate refusals | They don't end the turn: nine in one turn, and it finished. A refused *permission* does end the turn at once, with no output. |
+| Environment | Commands see `ANTIGRAVITY_*` variables that `agy` adds itself, including a token for its local server. LLM Hub can't remove them. |
+| Your Antigravity setup | Plugins, MCP servers, skills, rules and hooks: none took effect. No workspace trust or settings were written. |
+| Browser, web search, subagents, scheduling | Refused by the gate by name, or not offered. |
+| Git | The shell can't change the worktree's `.git` file, but the file tools can unless the gate refuses it. `agy` adds nothing to the worktree. |
+
+Together, `/tmp`, file tools that only the gate confines, permission refusals that end the turn, and a token in the shell's environment come to less than Claude Code and Codex give. If Antigravity gains a way to narrow `/tmp` and to sandbox its file tools, this can be looked at again.
+
 ### Why LLM Hub runs the CLIs one shot at a time
 
 LLM Hub starts `claude -p` and `codex exec` once per order, as runs of threads do. The Claude Agent SDK and `codex app-server` give finer control (approving each step, pausing and resuming). We tried both. The SDK works but adds a 300 MB dependency; `codex app-server` still loads your own MCP servers and apps with no way to turn them all off, so it can't be locked down yet. The code that starts an agent sits behind one small interface, so either can replace the CLIs later.
