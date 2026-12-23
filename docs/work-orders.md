@@ -13,6 +13,7 @@ An agent file is a markdown file with a header between two `---` lines. The head
 name: backend-fixer
 description: Fixes bugs in the API service.
 model: claude
+reviewer: gemini
 repository: services/api
 base_branch: main
 max_turns: 40
@@ -26,7 +27,8 @@ Run the API's tests before and after your change. Keep migrations reversible.
 |---|---|---|
 | `name` | Yes | Lowercase letters, digits and dashes. The file must be named after it: `backend-fixer.md`. |
 | `description` | Yes | One line saying when to pick this agent. |
-| `model` | Yes | `claude` (Claude Code) or `gpt` (Codex). Gemini can't run work orders yet, so `gemini` is refused. |
+| `model` | Yes | `claude` (Claude Code) or `gpt` (Codex). Gemini can't carry out work orders yet, so `gemini` is refused. |
+| `reviewer` | No | Who reviews the agent's changes: `claude`, `gpt` or `gemini` (through Antigravity). It must differ from `model`. Left out, the other of Claude and GPT reviews, as before. In the app's editor: **Reviewed by**. |
 | `repository` | No | The folder the agent works in by default. You can change it for each order. A relative path is taken from the project that holds the hub (for project agents) or from your home folder (for your own agents). |
 | `base_branch` | No | The branch to start from. Empty means the repository's default branch. |
 | `max_turns`, `max_minutes` | No | The agent's default budget for one order: 1 to 200 turns, 1 to 600 minutes. |
@@ -49,7 +51,7 @@ In the LLM Hub app, **Agents** in the top bar lists every agent, where it comes 
 
 Only the human edits agents: the hub's MCP server has no tool that writes them, in chats or in runs.
 
-An approved order runs only with the agent it was approved with. If you change that agent's model, instructions or limits, or another copy of it takes over, approved orders that use it need approval again. The editor tells you before you save or delete. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved).
+An approved order runs only with the agent it was approved with. If you change that agent's model, reviewer, instructions or limits, or another copy of it takes over, approved orders that use it need approval again. The editor tells you before you save or delete. See [Approval is bound to what you approved](#approval-is-bound-to-what-you-approved).
 
 ## The work order record
 
@@ -90,13 +92,13 @@ proposed ─► approved ─► running ─► passed ─► pr_opened
 
 ### Approval is bound to what you approved
 
-When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the folder, the branch, the files, the budget, and the agent in effect at that moment: its name, which model runs it, its instructions and its turn and time limits. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
+When you approve an order, the hub saves a fingerprint (a SHA-256 digest) of what you approved: the goal, the acceptance check, the folder, the branch, the files, the budget, and the agent in effect at that moment: its name, which model runs it, who reviews its changes (when the agent names a reviewer), its instructions and its turn and time limits. It writes it twice: in the order's header, and in a separate file the hub keeps for itself, `llm-hub/.state/approvals/<order>.json`, which isn't in git.
 
 Before anything runs, the hub checks that both copies match the order as it is then. If someone or something edited the order file after you approved it, for example changed the check command or set its status to approved by hand, the order doesn't run and you're asked to approve a fresh proposal.
 
 The hub also checks the agent. The order's card shows which model will run it and where its agent comes from (this project, all projects or built-in), because that's part of what you approve. If the agent changed after you approved the order, the card says so before you select **Run**: "The default agent changed since you approved this order." Select **Approve again** to run it with the agent as it is now, or with another agent (in Terminal: `llm-hub order approve <order>`). Approving again can only change the agent; for a different folder or branch, decline the order and ask for a new proposal. The agent counts as changed when:
 
-- its model, instructions, or turn or time limits change;
+- its model, reviewer, instructions, or turn or time limits change;
 - another copy with the same name takes over (a project copy of an agent for all projects, or of the built-in one) and differs from it;
 - the copy in effect is deleted and a different one takes over, or none is left.
 
@@ -119,7 +121,11 @@ What happens, in order:
 5. **A pull request,** only if the check passed. The hub pushes the branch and opens a pull request with `gh`, linking the order and the thread. If the check failed, the branch and worktree are kept and no pull request is opened. `--no-pr` skips this step.
 
    The hub doesn't push, and opens no pull request, when the change touches CI configuration (`.github/`, `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile` and the like), because a pull request runs changed CI with your repository's secrets; or when it changes files outside the order's files in scope. The order still counts as passed; the report says why it wasn't pushed. Review the branch and push it yourself if it's right.
-6. **A review.** The other model (GPT if Claude did the work, and the other way round) gets only the change and the check's result, in a fresh session without tools, and posts what it finds on the thread. Nobody has to act on it. `--no-review` skips this step.
+6. **A review.** Another model gets only the change and the check's result, in a fresh session without tools, and posts what it finds on the thread. Nobody has to act on it. `--no-review` skips this step.
+
+   The reviewer is the agent's `reviewer` if it names one, otherwise the other of Claude and GPT (GPT if Claude did the work, and the other way round). Gemini reviews through Antigravity's `agy`, in a folder of its own with none of your Antigravity servers. Every tool it asks for is refused, so it sees only the change, and the Antigravity conversation is deleted afterwards. To pick its model, set `LLM_HUB_GEMINI_MODEL`, as for runs.
+
+   If the chosen reviewer can't review (Antigravity isn't installed or signed in, its settings allow more than the hub's tools, or the review fails), the order doesn't fail: the default reviewer reviews instead, and the review says "Gemini was chosen to review this agent's changes but couldn't (why), so GPT reviewed it instead." If no reviewer is available, LLM Hub posts a note saying so, and you review the branch yourself.
 
 `llm-hub order status <order>` shows where a run is and where its log is.
 
@@ -177,6 +183,23 @@ On systems without `sandbox-exec` (anything but macOS), the hub doesn't run the 
 - Worktrees and branches are kept after a run, passed or failed. Worktrees are in `~/.llm-hub/worktrees/`, branches are named `llm-hub/w-<number>-<title>`. To remove one, from the project folder: `git worktree remove <worktree path>`, then `git branch -D <branch>`.
 - Codex still loads your Codex skills (`~/.codex/skills`), because `codex exec` has no switch to turn them off.
 - A finished order doesn't run again. For another attempt, ask for a new proposal.
+
+### Why Gemini reviews but doesn't write
+
+Gemini, through Antigravity's `agy` 1.6.1, was tested on 23 December 2026 for carrying out orders: in throwaway repositories, with a test gate, on the cheapest model. It isn't confined as tightly as Claude Code and Codex, so it only reviews. What was found:
+
+| What was checked | Result |
+|---|---|
+| File writes | `agy`'s file tools (`write_file`, `edit_file`) run outside its sandbox. Only the hook gate confines them, and it can refuse paths outside the worktree, through symlinks or with `..`. They also need a matching session permission (`write_file(<folder>)`), because a hook's "allow" doesn't grant one. |
+| Shell commands under `--sandbox` | Home folder, `~/.gemini`, sibling folders, the project's `.git` and the network: all refused. **All of `/tmp` can be read and written**, a fixed part of `agy`'s sandbox with no setting to narrow it. The check script beside the worktree can't be read. |
+| Running a command outside the sandbox | `run_command` has a `BypassSandbox` argument. The gate refused it when asked, and `agy`'s own prompt tells the model to ask for it when blocked. |
+| Gate refusals | They don't end the turn: nine in one turn, and it finished. A refused *permission* does end the turn at once, with no output. |
+| Environment | Commands see `ANTIGRAVITY_*` variables that `agy` adds itself, including a token for its local server. LLM Hub can't remove them. |
+| Your Antigravity setup | Plugins, MCP servers, skills, rules and hooks: none took effect. No workspace trust or settings were written. |
+| Browser, web search, subagents, scheduling | Refused by the gate by name, or not offered. |
+| Git | The shell can't change the worktree's `.git` file, but the file tools can unless the gate refuses it. `agy` adds nothing to the worktree. |
+
+Together, `/tmp`, file tools that only the gate confines, permission refusals that end the turn, and a token in the shell's environment come to less than Claude Code and Codex give. If Antigravity gains a way to narrow `/tmp` and to sandbox its file tools, this can be looked at again.
 
 ### Why LLM Hub runs the CLIs one shot at a time
 

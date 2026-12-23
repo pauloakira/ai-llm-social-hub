@@ -405,6 +405,20 @@ def agy_settings_problem(home: Path | None = None) -> str | None:
     return None
 
 
+def agy_workspace(workspace: Path, servers: dict, gate: dict) -> None:
+    """Make `workspace` an agy workspace with only `servers` as its MCP servers and `llm_hub.agy_gate` deciding every
+    tool call by `gate` ({"server", "tools", "read_roots"})."""
+    agents = workspace / ".agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "mcp_config.json").write_text(json.dumps({"mcpServers": servers}, indent=2))
+    gate_file = agents / "llm-hub-gate.json"
+    gate_file.write_text(json.dumps(gate, indent=2))
+    hook = [{"type": "command", "command": shlex.join([sys.executable, "-I", "-m", "llm_hub.agy_gate", str(gate_file)]),
+             "timeout": 30}]
+    (agents / "hooks.json").write_text(
+        json.dumps({"llm-hub-gate": {"PreToolUse": [{"matcher": "*", "hooks": hook}]}}, indent=2))
+
+
 class AgyAgent(Agent):
     """Gemini through Antigravity's CLI. Antigravity loads every MCP server in the user's global config and offers
     no flag to load only some, so a turn:
@@ -447,17 +461,9 @@ class AgyAgent(Agent):
     def command(self, prompt: str, mcp_cmd: list[str], repo: Path, files: bool,
                 session: Session | None = None) -> list[str]:
         workspace = self.launch_dir(repo, files, mcp_cmd)
-        agents = workspace / ".agents"
-        agents.mkdir(parents=True, exist_ok=True)
-        (agents / "mcp_config.json").write_text(
-            json.dumps({"mcpServers": {RUN_SERVER: {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}, indent=2))
-        gate = agents / "llm-hub-gate.json"
-        gate.write_text(json.dumps({"server": RUN_SERVER, "tools": list(HUB_TOOLS),
-                                    "read_roots": [str(workspace)] + ([str(repo)] if files else [])}, indent=2))
-        hook = [{"type": "command", "command": shlex.join([sys.executable, "-I", "-m", "llm_hub.agy_gate", str(gate)]),
-                 "timeout": 30}]
-        (agents / "hooks.json").write_text(
-            json.dumps({"llm-hub-gate": {"PreToolUse": [{"matcher": "*", "hooks": hook}]}}, indent=2))
+        agy_workspace(workspace, {RUN_SERVER: {"command": mcp_cmd[0], "args": mcp_cmd[1:]}},
+                      {"server": RUN_SERVER, "tools": list(HUB_TOOLS),
+                       "read_roots": [str(workspace)] + ([str(repo)] if files else [])})
         cmd = [self.exe, "-p", prompt, "--no-server", "--output-format", "json",
                "--settings", json.dumps(self.settings())]
         if files:

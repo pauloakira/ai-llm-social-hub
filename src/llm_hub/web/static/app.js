@@ -1472,7 +1472,7 @@ boot();
 const AGENT_PLACES = { project: "this project", user: "all projects", "built-in": "built-in" };
 const AGENT_ERROR_FIELDS = [
   [/^(Name|There's already an agent)/, "name"], [/^Add a one-line description/, "description"],
-  [/^Model/, "model"], [/^Max turns/, "max_turns"], [/^Max minutes/, "max_minutes"],
+  [/^Model/, "model"], [/^Reviewer/, "reviewer"], [/^Max turns/, "max_turns"], [/^Max minutes/, "max_minutes"],
   [/instructions/i, "instructions"],
 ];
 
@@ -1530,7 +1530,7 @@ async function selectAgent(name, source) {
 function agentForm(fields = {}, instructions = "") {
   const text = (v) => (v === undefined || v === null ? "" : String(v));
   return { name: text(fields.name), description: text(fields.description), model: text(fields.model) || "claude",
-           repository: text(fields.repository), base_branch: text(fields.base_branch),
+           reviewer: text(fields.reviewer), repository: text(fields.repository), base_branch: text(fields.base_branch),
            max_turns: text(fields.max_turns), max_minutes: text(fields.max_minutes), instructions: text(instructions) };
 }
 
@@ -1602,8 +1602,19 @@ function renderAgentForm() {
   const model = h("div", { class: "segmented", role: "group", "aria-label": "Runs on" },
     [["claude", "Claude"], ["gpt", "GPT"]].map(([value, label]) => h("button", {
       type: "button", "aria-pressed": form.model === value ? "true" : "false",
-      onclick: (e) => { form.model = value; dirty(); model.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); },
+      onclick: (e) => { form.model = value; dirty(); model.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false")); e.currentTarget.setAttribute("aria-pressed", "true"); syncReviewer(); },
     }, label)));
+
+  // Who reviews the agent's change: by default the other of Claude and GPT. Never the agent's own model.
+  const reviewer = h("select", { id: "agent-reviewer" },
+    [["", "The other one (default)"], ["claude", "Claude"], ["gpt", "GPT"], ["gemini", "Gemini (Antigravity)"]]
+      .map(([value, label]) => h("option", { value, selected: form.reviewer === value }, label)));
+  reviewer.addEventListener("change", (e) => { form.reviewer = e.target.value; dirty(); });
+  const syncReviewer = () => {
+    for (const opt of reviewer.options) opt.disabled = opt.value !== "" && opt.value === form.model;
+    if (form.reviewer && form.reviewer === form.model) { form.reviewer = ""; reviewer.value = ""; }
+  };
+  syncReviewer();
 
   const notes = [];
   if (builtin) notes.push(h("div", { class: "banner warn" }, "This is the built-in agent. LLM Hub's own file can't change: saving makes your own copy, which replaces it. Delete your copy later to get the built-in one back."));
@@ -1646,6 +1657,8 @@ function renderAgentForm() {
         input("name", { placeholder: "backend-fixer", readonly: builtin, spellcheck: "false", autocapitalize: "off" }),
         h("small", { class: "muted" }, builtin ? "To use another name, choose Copy from default." : "Lowercase letters, digits and dashes. It's also the file name."), err("name")),
       h("div", { class: "field" }, h("span", {}, "Runs on"), model, err("model")),
+      h("label", { class: "field" }, h("span", {}, "Reviewed by"), reviewer,
+        h("small", { class: "muted" }, "Reviews each change with only the diff and no tools. Gemini reviews through Antigravity."), err("reviewer")),
       h("label", { class: "field wide" }, h("span", {}, "When to pick this agent"), input("description", { placeholder: "Fixes bugs in the API service." }), err("description")),
       h("label", { class: "field wide" }, h("span", {}, "Default folder (you can change it per order)"),
         input("repository", { placeholder: "Empty: chosen for each order. A relative path starts at the project folder." }), err("repository")),
@@ -1700,7 +1713,7 @@ function agentRunChanges(file, form, target) {
   const tidy = (t) => String(t || "").trim().split("\n").map((l) => l.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n");
   const num = (v) => (v === undefined || v === null || String(v).trim() === "" ? "" : String(Number(v)));
   const before = file.fields || {};
-  const differs = form.name !== before.name || form.model !== before.model || tidy(form.instructions) !== tidy(file.instructions)
+  const differs = form.name !== before.name || form.model !== before.model || (form.reviewer || "") !== (before.reviewer || "") || tidy(form.instructions) !== tidy(file.instructions)
     || num(form.max_turns) !== num(before.max_turns) || num(form.max_minutes) !== num(before.max_minutes);
   if (!differs) return false;
   const rank = { project: 0, user: 1, "built-in": 2 };

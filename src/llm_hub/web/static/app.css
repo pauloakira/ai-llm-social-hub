@@ -324,7 +324,7 @@ textarea { resize: vertical; min-height: 64px; line-height: 1.5; }
 .linklike { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; text-decoration: underline; font: inherit; }
 .agent-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 .agent-grid .wide { grid-column: 1 / -1; }
-.agent-grid input { width: 100%; }
+.agent-grid input, .agent-grid select { width: 100%; }
 .agent-grid small, .agent-form small { display: block; font-size: 12px; margin-top: 4px; }
 .agent-budget { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 .agent-instr-label { display: flex !important; justify-content: space-between; }

@@ -11,8 +11,10 @@ An order runs only when the human approved it. The hub then:
    in the worktree itself. The agent's own claim of success never counts: only the check's exit code does;
 4. on a passed check, pushes the branch and opens a pull request with `gh` (the human merges); on a failed one,
    keeps the branch and opens nothing;
-5. posts a run report to the thread and stores it on the order, and asks the other model, in a fresh session with
-   only the diff and the check, to review the change. The writer is never made to apply the review.
+5. posts a run report to the thread and stores it on the order, and asks another model, in a fresh session with
+   only the diff and the check and no tools, to review the change: the agent's `reviewer` (claude, gpt or gemini),
+   or else the other of claude and gpt. A chosen reviewer that can't review is replaced by that default, and the
+   review says so. The writer is never made to apply the review.
 
 Agents are driven through their one-shot CLIs (`claude -p --output-format stream-json`, `codex exec --json`) behind
 the small `ExecDriver` interface, so a richer connection (the Claude Agent SDK, `codex app-server`) can replace a
@@ -39,8 +41,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .orders import AgentDef, WorkOrder, normalize_order_id
-from .runner import (CLAUDE_PREFIXES, CODEX_PREFIXES, agent_env, codex_model_settings, find_claude, find_codex,
-                     kill_group)
+from .runner import (AGY_PREFIXES, CLAUDE_PREFIXES, CODEX_PREFIXES, AgyAgent, agent_env, agy_runs_dir,
+                     agy_workspace, codex_model_settings, find_agy, find_claude, find_codex, kill_group)
 from .store import HUMAN, Hub, HubError, slugify
 
 DEFAULT_TURNS = 40
@@ -49,6 +51,7 @@ CHECK_TIMEOUT = 15 * 60  # seconds the acceptance check may take
 REVIEW_TIMEOUT = 10 * 60
 OUTPUT_TAIL = 4_000  # characters of the check's output kept in the report
 DIFF_LIMIT = 60_000  # characters of diff a reviewer gets
+DISPLAY = {"claude": "Claude", "gpt": "GPT", "gemini": "Gemini"}
 REPORT_LIMIT = 30_000
 PROPOSED_NOTES = ("### Proposed memory notes\n\n"
                   "_Reserved: notes the agent proposes for the repository's memory will go here. Not implemented yet._")
@@ -178,6 +181,17 @@ class ExecDriver:
     def review_text(self, stdout: str) -> str:
         """The answer in the output of `review_command`."""
         return stdout.strip()
+
+    def review_input(self, prompt: str) -> str:
+        """What `review_command` reads on stdin for this prompt."""
+        return prompt
+
+    def review_dir(self) -> Path:
+        """The folder a review runs in."""
+        return no_files_dir()
+
+    def after_review(self, stdout: str) -> None:
+        """Clean up after a review (for a CLI that saves its sessions anyway)."""
 
     def login_problem(self) -> str | None:
         from .runner import ClaudeAgent, CodexAgent
@@ -323,6 +337,70 @@ class CodexExec(ExecDriver):
         return self.outcome(events).summary.strip()
 
 
+class AgyReview(ExecDriver):
+    """Gemini, through Antigravity's `agy`, as a reviewer only: it can't carry out orders yet. A review runs in a
+    workspace of its own with no MCP servers and `llm_hub.agy_gate` deciding every tool call with nothing allowed
+    (no hub tools, no read roots), so every tool call is denied, whatever the user's own settings allow; it refuses
+    to start while those settings grant anything (the settings guard). The diff goes on stdin as one stream-json
+    message, so its size meets no command-line limit. agy saves every conversation, so the review's is deleted after.
+    The user's model choice applies, or LLM_HUB_GEMINI_MODEL."""
+
+    model = "gemini"
+
+    def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
+        raise HubError("Gemini can't carry out work orders yet; it can only review them.")
+
+    def outcome(self, events):
+        raise HubError("Gemini can't carry out work orders yet; it can only review them.")
+
+    def env(self):
+        return agent_env(AGY_PREFIXES)
+
+    def review_dir(self) -> Path:
+        workspace = agy_runs_dir() / "review"
+        agy_workspace(workspace, {}, {"server": "", "tools": [], "read_roots": []})
+        return workspace
+
+    def review_command(self):
+        settings = {**AgyAgent("gemini", None).settings(), "permissions": {
+            "allow": [], "deny": ["mcp(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)"]}}
+        cmd = [self.exe, "--no-server", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--disable-slash-commands", "--settings", json.dumps(settings)]
+        if model := os.environ.get("LLM_HUB_GEMINI_MODEL"):
+            cmd += ["--model", model]
+        return [*cmd, "-p="]  # an empty prompt here: the prompt comes on stdin
+
+    def review_input(self, prompt):
+        return json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+
+    @staticmethod
+    def _result(stdout: str) -> dict:
+        for line in reversed(stdout.splitlines()):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict):
+                return event["result"]
+        return {}
+
+    def review_text(self, stdout):
+        result = self._result(stdout)
+        return str(result.get("response") or "").strip() if result.get("status") == "SUCCESS" else ""
+
+    def after_review(self, stdout):
+        conversation = str(self._result(stdout).get("conversation_id") or "")
+        if re.fullmatch(r"[0-9a-fA-F-]{36}", conversation):
+            try:
+                subprocess.run([self.exe, "conversations", "clean", "--yes", conversation], capture_output=True,
+                               timeout=60, env=self.env(), stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def login_problem(self):
+        return AgyAgent("gemini", self.exe).login_problem()
+
+
 def no_files_dir() -> Path:
     from .runner import no_files_dir as nf
 
@@ -330,7 +408,10 @@ def no_files_dir() -> Path:
 
 
 def default_drivers() -> dict[str, ExecDriver]:
-    return {"claude": ClaudeExec(find_claude()), "gpt": CodexExec(find_codex())}
+    return {"claude": ClaudeExec(find_claude()), "gpt": CodexExec(find_codex()), "gemini": AgyReview(find_agy())}
+
+
+DEFAULT_REVIEWERS = ("claude", "gpt")  # an agent without a `reviewer` gets the other of these, as before
 
 
 # ---------- run state ----------
@@ -835,15 +916,50 @@ def review(driver: ExecDriver, order: WorkOrder, diff: str, result: Result, log)
         check_result="it passed" if result.check_exit == 0 else f"it failed (exit {result.check_exit})",
         truncated=" (cut to fit)" if truncated else "", diff=diff[:DIFF_LIMIT])
     try:
-        proc = subprocess.run(driver.review_command(), input=prompt, capture_output=True, text=True,
-                              timeout=REVIEW_TIMEOUT, env=driver.env(), cwd=no_files_dir(), start_new_session=True)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        proc = subprocess.run(driver.review_command(), input=driver.review_input(prompt), capture_output=True,
+                              text=True, timeout=REVIEW_TIMEOUT, env=driver.env(), cwd=driver.review_dir(),
+                              start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired, HubError) as exc:
         log(f"review failed: {exc}")
         return None
-    if proc.returncode != 0:
-        log(f"review failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
-        return None
-    return driver.review_text(proc.stdout) or None
+    try:
+        if proc.returncode != 0:
+            log(f"review failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
+            return None
+        return driver.review_text(proc.stdout) or None
+    finally:
+        driver.after_review(proc.stdout)
+
+
+def reviewers(spec: AgentDef, drivers: dict[str, ExecDriver]) -> tuple[str | None, list[str]]:
+    """(the reviewer the agent chose, or None) and the models to try in order: the chosen one, then the default
+    (the other of claude and gpt)."""
+    default = next((m for m in DEFAULT_REVIEWERS if m != spec.model), None)
+    chosen = spec.reviewer if spec.reviewer and spec.reviewer != spec.model else None
+    order = [m for m in (chosen, default) if m and m in drivers]
+    return chosen, list(dict.fromkeys(order))
+
+
+def review_change(drivers: dict[str, ExecDriver], spec: AgentDef, order: WorkOrder, diff: str, result: Result,
+                  log) -> tuple[str | None, str | None, str]:
+    """Ask for the review; returns (reviewer, review text, why the chosen reviewer didn't). A chosen reviewer that
+    isn't installed, can't sign in or run, or gives no review is replaced by the default one."""
+    chosen, candidates = reviewers(spec, drivers)
+    skipped = ""
+    for name in candidates:
+        driver = drivers[name]
+        problem = "it isn't installed" if not driver.exe else None
+        if problem is None and name == chosen and name not in DEFAULT_REVIEWERS:
+            problem = driver.login_problem()  # Gemini's guard and sign-in; the default reviewers fail at the call
+        if problem is None:
+            log(f"review by {name}")
+            if text := review(driver, order, diff, result, log):
+                return name, text, skipped
+            problem = "its review failed (see the run's log)"
+        log(f"no review by {name}: {problem}")
+        if name == chosen:
+            skipped = problem
+    return None, None, skipped
 
 
 def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | None = None, *, open_pr: bool = True):
@@ -1042,24 +1158,34 @@ def _run(hub, order, spec, driver, drivers, mcp_command, open_pr, reviewer, on_c
     except (HubError, OSError) as exc:
         log(f"couldn't post the report to {order.thread}: {exc}")
 
-    other = next((d for name, d in drivers.items() if name != spec.model and d.exe), None)
-    if reviewer and other and result.changed and not stopping[0]:
+    if reviewer and result.changed and not stopping[0] and reviewers(spec, drivers)[1]:
         update(phase="review")
         try:
             diff = pinned_git(pin, "diff", *NO_DRIVERS, base_commit, "HEAD", what="it wasn't reviewed") if pin else ""
         except HubError as exc:
             log(f"no review: {exc}")
             diff = ""
-        log(f"review by {other.model}")
-        text = review(other, order, diff, result, log) if diff else None
+        by, text, skipped = review_change(drivers, spec, order, diff, result, log) if diff else (None, None, "")
+        chosen = spec.reviewer
+        instead = (f" {DISPLAY.get(chosen, chosen)} was chosen to review this agent's changes but couldn't ({skipped}), "
+                   f"so {DISPLAY.get(by, by)} reviewed it instead." if skipped and by else "")
         if text:
-            body = (f"**Review of {order.id} · {order.title}** by {other.model}, in a fresh session given only the "
-                    f"diff and the acceptance check. The writer isn't bound to apply it.\n\n{text}")
+            body = (f"**Review of {order.id} · {order.title}** by {by}, in a fresh session given only the "
+                    f"diff and the acceptance check, with no tools. The writer isn't bound to apply it.{instead}"
+                    f"\n\n{text}")
             try:
-                post = post_to_thread(hub, order.thread, other.model, body, "critique")
-                hub.update_order(oid, extra={"review": {"by": other.model, "post": post.id}})
+                post = post_to_thread(hub, order.thread, by, body, "critique")
+                hub.update_order(oid, extra={"review": {"by": by, "post": post.id}})
             except (HubError, OSError) as exc:
                 log(f"couldn't post the review: {exc}")
+        elif skipped:
+            note = (f"**No review of {order.id} · {order.title}** (written by LLM Hub). {DISPLAY.get(chosen, chosen)} "
+                    f"was chosen to review this agent's changes but couldn't ({skipped}), and no other reviewer was "
+                    "available. Review the branch yourself.")
+            try:
+                post_to_thread(hub, order.thread, spec.model, note)
+            except (HubError, OSError) as exc:
+                log(f"couldn't post the note: {exc}")
 
     final = {"passed": "done", "failed": "failed"}[result.status] if not stopping[0] else "stopped"
     update(status=final, phase="finished", agent_pgid=0,
