@@ -1,3 +1,4 @@
+# ruff: noqa: F811 - `setup` is test_execute's fixture, taken as an argument
 """Choosing who reviews an agent's change, and Gemini as a reviewer with no tools. Fake reviewers only; no real CLIs."""
 
 import hashlib
@@ -7,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from llm_hub import execute, orders
+from llm_hub import orders
 from llm_hub.agy_gate import decide
 from llm_hub.execute import AgyReview
 from llm_hub.store import HUMAN, HubError
-from test_execute import FAKE_AGENT, FakeDriver, approved, run, setup  # noqa: F401 - the fixture
+from test_execute import FakeDriver, approved, run, setup  # noqa: F401 - the fixture
 
 BUILTIN = (orders.builtin_agents_dir() / "default.md").read_text()
 
