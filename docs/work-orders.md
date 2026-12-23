@@ -132,7 +132,7 @@ The hub's git commands for an order (commit, diff, push, and the pull request) a
 - the worktree's `.git` file, its link to your project, isn't the one git wrote;
 - the agent left a git repository of its own inside the worktree, outside folders your `.gitignore` ignores.
 
-If the check changes the `.git` file, the order fails and nothing is pushed. The diffs in the report and the review are the plain change, without external diff programs.
+If the check changes the `.git` file, the order fails and nothing is pushed. An order doesn't start at all when the project's git folder is in a temporary folder the agent's commands can write (all of `/tmp` and `/var/tmp` for Codex, Claude Code's own `/tmp/claude-<number>` for Claude Code); move the project under your home folder first. The diffs in the report and the review are the plain change, without external diff programs.
 
 The run report and the review are written by LLM Hub. They don't count toward the thread's turn limit.
 

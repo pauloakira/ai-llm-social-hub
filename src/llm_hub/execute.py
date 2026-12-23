@@ -148,6 +148,11 @@ class ExecDriver:
     def __init__(self, exe: str | None):
         self.exe = exe
 
+    def writable_outside(self) -> list[Path]:
+        """Folders outside the worktree that the agent's commands can write. A project whose git folder is in one of
+        them can't run an order: its own git config, which the hub's git honours, would be the agent's to change."""
+        return []
+
     def command(self, prompt: str, worktree: Path, mcp_cmd: list[str], max_turns: int,
                 check_script: Path | None = None) -> list[str]:
         raise NotImplementedError
@@ -196,6 +201,9 @@ class ClaudeExec(ExecDriver):
     native_turn_limit = True
     TOOLS = ("Read", "Edit", "Write", "Glob", "Grep", "Bash")
 
+    def writable_outside(self):
+        return [Path(f"/private/tmp/claude-{os.getuid()}")]  # Claude Code's own temp folder, its sandbox's TMPDIR
+
     def command(self, prompt, worktree, mcp_cmd, max_turns, check_script=None):
         mcp = {"mcpServers": {"llm-hub": {"command": mcp_cmd[0], "args": mcp_cmd[1:]}}}
         return [self.exe, "-p", prompt, "--output-format", "stream-json", "--verbose",
@@ -239,6 +247,9 @@ CODEX_PROFILE = "llm_hub_order"
 
 class CodexExec(ExecDriver):
     model = "gpt"
+
+    def writable_outside(self):
+        return [Path("/private/tmp"), Path("/private/var/tmp")]  # /tmp and /var/tmp, as Codex's sandbox allows
     STEP_ITEMS = ("command_execution", "file_change", "mcp_tool_call")
 
     def _base(self, workdir: Path, readable: dict[str, str]) -> list[str]:
@@ -548,6 +559,22 @@ def pinned_git(pin: GitPin, *args: str, check: bool = True, timeout: int = 120,
     return out.stdout.strip()
 
 
+def exposed_git_folder(repo: Path, driver: ExecDriver) -> str | None:
+    """Why an order can't run for this project with this agent, when the project's git folder is somewhere the
+    agent's commands can write; else None."""
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo, check=False)
+    if not common:
+        return None  # not a git repository: the worktree step says so
+    gitdir = Path(common).resolve()
+    for place in driver.writable_outside():
+        place = place.resolve()
+        if gitdir == place or gitdir.is_relative_to(place):
+            return (f"Orders can't run for a project kept in a temporary folder ({repo} is in {place}), because the "
+                    "agent's commands can change files there, including the project's git settings. Move the "
+                    "project, for example under your home folder, and try again. The order is still approved.")
+    return None
+
+
 def make_worktree(repo: Path, order: WorkOrder) -> tuple[Path, str, str, str, GitPin]:
     """A new worktree and branch for the order. Returns (path, branch, base branch, base commit, its git pin)."""
     if not git("rev-parse", "--is-inside-work-tree", cwd=repo, check=False) == "true":
@@ -836,6 +863,8 @@ def preflight(hub_root: Path, order_id: str, drivers: dict[str, ExecDriver] | No
         raise HubError(problem)
     if not order.repository or not Path(order.repository).is_dir():
         raise HubError(f"{order.id} has no repository folder to work in ({order.repository}).")
+    if problem := exposed_git_folder(Path(order.repository), driver):
+        raise HubError(problem)
     if open_pr and (problem := gh_problem()):
         raise HubError(f"{order.id} can't open its pull request. {problem}. To run it without a pull request: "
                        f"llm-hub order run {order.id} --no-pr")

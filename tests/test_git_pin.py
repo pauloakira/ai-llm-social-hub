@@ -161,3 +161,38 @@ def test_pinned_git_refuses_once_the_git_file_changes(setup, tmp_path):
     (wt / ".git").write_text(pin.gitfile + "\n")
     with pytest.raises(execute.HubError, match="was changed during the run"):
         execute.pinned_git(pin, "status")
+
+
+# ---------- projects whose git folder the agent's commands could write ----------
+
+class TempWriter(FakeDriver):
+    def __init__(self, places, *args):
+        super().__init__(*args)
+        self.places = places
+
+    def writable_outside(self):
+        return self.places
+
+
+def test_each_agent_names_the_folders_its_commands_can_write():
+    assert execute.ClaudeExec("claude").writable_outside() == [Path(f"/private/tmp/claude-{os.getuid()}")]
+    assert execute.CodexExec("codex").writable_outside() == [Path("/private/tmp"), Path("/private/var/tmp")]
+    assert execute.ExecDriver("x").writable_outside() == []
+
+
+def test_a_git_folder_where_the_agent_can_write_is_refused(setup, tmp_path):
+    _, repo, _, script = setup
+    assert execute.exposed_git_folder(repo, TempWriter([tmp_path / "elsewhere"], "fix", "claude", script)) is None
+    why = execute.exposed_git_folder(repo, TempWriter([tmp_path], "fix", "claude", script))
+    assert "Orders can't run for a project kept in a temporary folder" in why and str(repo) in why
+    assert execute.exposed_git_folder(tmp_path, TempWriter([tmp_path], "fix", "claude", script)) is None  # no repo
+
+
+def test_an_order_for_a_project_in_such_a_folder_doesnt_start(setup, tmp_path):
+    hub, repo, thread, script = setup
+    order = approved(hub, thread)
+    d = {"claude": TempWriter([tmp_path], "fix", "claude", script), "gpt": FakeDriver("fix", "gpt", script)}
+    with pytest.raises(execute.HubError, match="kept in a temporary folder"):
+        run(hub, order, d)
+    assert hub.order(order.id).status == "approved"
+    assert not d["claude"].prompts  # the agent never started
