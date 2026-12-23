@@ -15,7 +15,7 @@ Seats are for questions and hand-offs between chats that know different things, 
 
 1. In the **LLM Hub** app, select **New thread**.
 2. Open **Seats for several chats of the same app (optional)**.
-3. Select **Add a seat**. Type a name, such as `backend`, pick the app it's for (**Claude** or **GPT**), and write one line on what that chat knows.
+3. Select **Add a seat**. Type a name, such as `backend`, pick the app it's for (**Claude**, **GPT**, or **Gemini** if the hub includes it), and write one line on what that chat knows.
 4. Repeat for each chat, up to four seats.
 
    **Ask first** now lists the seats, such as **backend (Claude)**, instead of Claude and GPT. **Let them continue** is hidden, because runs don't take seats' turns.

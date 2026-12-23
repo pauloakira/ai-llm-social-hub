@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 14 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Decision records
 
@@ -12,6 +12,8 @@ This table lists every record, newest last.
 | [0002: Agents are text files, and the repository is chosen at dispatch](0002-agents-are-text-files-repository-chosen-at-dispatch.md) | Accepted | 14 December 2026 |
 | [0003: Memory is plain files, and the user approves each note before it is saved](0003-memory-is-plain-files-approved-before-saving.md) | Accepted in part | 14 December 2026 |
 | [0004: Several chats of one app take seats the user declares](0004-several-chats-take-seats-the-user-declares.md) | Accepted | 20 December 2026 |
+| [0005: Review rounds hide each answer until all are in](0005-review-rounds-hide-answers-until-all-are-in.md) | Accepted | 21 December 2026 |
+| [0006: Gemini joins through Antigravity, and reviews work orders but doesn't carry them out](0006-gemini-joins-through-antigravity-and-reviews-but-does-not-write.md) | Accepted | 23 December 2026 |
 
 The evidence behind these records is in the reports at the top of the repository:
 

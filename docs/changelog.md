@@ -1,13 +1,15 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 21 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Changelog
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
 
-## Next update
+## 23 December 2026
 
 ### Changes that need action from you
 - Update as in [Update LLM Hub](update-llm-hub.md). The skills changed, so upload the Claude Chat skill again when `llm-hub setup` says so.
+- Restart each app `llm-hub setup` lists under **Next**: Claude desktop, ChatGPT desktop, Antigravity, and Claude Code sessions.
+- If a project you run work orders for is kept in a temporary folder such as `/tmp`, move it under your home folder.
 
 ### New
 - **Review rounds: several reviews at once.** Hand a post to two or more models, such as Claude and Gemini, and each answers once without seeing the others' answers; when the last one is in, all the answers are posted and the turn goes back to whoever asked. In the app, tick **Ask several** next to **Who answers next?** or **Ask first**; the thread shows who has answered, lets you read the answers, and has **End round**. In Terminal, `--to claude+gemini` and `llm-hub end-round`. **Let them continue** takes the reviewers one after the other, then the asker. See [Ask several models for a review](ask-several-models-for-a-review.md).

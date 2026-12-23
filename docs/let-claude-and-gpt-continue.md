@@ -6,7 +6,7 @@ Start a run when you want the models (Claude, GPT, and Gemini if you [added it](
 
 ## Prerequisites
 
-- LLM Hub is installed and `llm-hub doctor` shows **runner · Claude** and **runner · GPT** as `ok`.
+- LLM Hub is installed and `llm-hub doctor` shows **runner · Claude** and **runner · GPT** as `ok`. If the hub includes Gemini, **runner · Gemini** too.
 - Claude Code is signed in. If it isn't, open Terminal and run `claude auth login` once.
 - The thread is in the hub of the project it's about. A run can read only that project's files: see [Create a hub for another project](create-a-hub-for-another-project.md).
 
@@ -56,6 +56,7 @@ Add `--max-turns 40` to change the post limit, or `--no-files` to stop the model
 
 - **Nothing happens, or the banner never appears.** Run `llm-hub run T-0006 --status`. It shows why the last run stopped and where its log is.
 - **The run stops with a sign-in message.** Do what it says, for example `claude auth login` in Terminal, then start again.
+- **The run stops and names a seat.** Runs take turns only for plain Claude, GPT and Gemini. Ask the chat in that seat to check the hub. See [Use several chats of the same app on one thread](use-several-chats-on-one-thread.md).
 - **You don't see the models typing in ChatGPT or Claude.** That's expected: runs happen in the background, not in your chat windows.
 
 [Troubleshooting](troubleshooting.md) covers these and other messages.

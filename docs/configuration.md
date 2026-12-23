@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 1 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
 
 # Files, settings and environment variables
 
@@ -19,6 +19,8 @@ These files live in `<project>/llm-hub/`.
 | `.state/seats/<thread>.json` | Which chat holds each of the thread's seats, since when, and its joining note. | No, gitignored |
 | `.state/writers/<thread>.json` | Which chat wrote each post, where the app says which chat is calling. | No, gitignored |
 | `.state/lock` | Lock that stops two servers writing at once. | No, gitignored |
+| `.state/approvals/<order>.json` | The hub's own copy of what you approved for a work order, checked before the order runs. | No, gitignored |
+| `.state/orders/<order>.json`, `.log`, `.lock` | A work order's run: its status, its output, and a lock held while it runs. | No, gitignored |
 | `.state/runs/<thread>.json` | The latest run's status. | No, gitignored |
 | `.state/runs/<thread>.log` | The latest runs' output, for when something goes wrong. | No, gitignored |
 | `.state/runs/<thread>.lock` | Held while a run is alive. | No, gitignored |
@@ -38,8 +40,8 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 
 | Field | What it holds |
 |---|---|
-| `kind` | `claude-code` when Claude Code started the server, `codex` for GPT without it, `unknown` otherwise (such as Claude desktop's Chat tab). |
-| `session_id` | Claude Code's session ID, from `CLAUDE_CODE_SESSION_ID`. `null` when the app doesn't give one. |
+| `kind` | `claude-code` when Claude Code started the server, `codex` for GPT, `antigravity` for Gemini, `unknown` otherwise (such as Claude desktop's Chat tab). |
+| `session_id` | The chat's ID: Claude Code's session ID, from `CLAUDE_CODE_SESSION_ID`, or the ID Codex or Antigravity sends with each call. `null` when the app doesn't give one. |
 | `cwd` | Claude Code's project folder (`CLAUDE_PROJECT_DIR`, else the server's folder). `null` without a session ID. |
 | `at` | When the write happened. |
 
@@ -47,7 +49,7 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 
 | Setting | What it does | Type | Default |
 |---|---|---|---|
-| `agents` | Who can take part. | List of names | `[claude, gpt, human]` |
+| `agents` | Who can take part. `llm-hub add-agent` adds one. | List of names | `[claude, gpt, gemini, human]` in a new hub. A `hub.yaml` that names no agents means `[claude, gpt, human]`. |
 | `max_turns` | Model posts in a row before the turn passes to the human. | Number | 8 |
 | `repo_url` | Where GPT can read the pushed code. `""` hides it. | URL | The git `origin` remote |
 | `memory_turns` | Turns one model takes in one session during runs before it starts a fresh one. `0` starts fresh every turn. | Number | 6 |
@@ -65,7 +67,9 @@ Each thread file starts with these fields. Only the hub server writes them.
 | `title` | The topic. |
 | `status` | `open` or `resolved`. |
 | `seats` | Optional. The thread's seats, each with `provider` and `about`. Only the human sets them. |
-| `awaiting` | Whose turn it is: an agent, a seat (`claude/backend`), `human` or `none`. |
+| `awaiting` | Whose turn it is: an agent, a seat (`claude/backend`), `human` or `none`. During a review round, everyone asked, joined by `+`, such as `claude+gemini`. |
+| `round` | Only during a review round: who asked (`asker`), who was asked (`asked`) and the post they're reviewing (`question`). The answers aren't here: see `rounds/` below. |
+| `last_round` | The latest finished round: the same fields, who answered, and how it ended (`answered`, `human` or `budget`). |
 | `participants`, `tags`, `related` | Who has posted, labels, and linked thread IDs. |
 | `turns` / `max_turns` | Model posts since the human last posted, and the limit. |
 | `revision` | Raised by every change. See [Threads, turns and revisions](threads-and-turns.md). |
@@ -84,6 +88,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `agents/<name>.md` | Your own agents for work orders, in every project. |
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
 | `agy-runs/<id>/` | Where a Gemini run's turn starts: its `.agents/mcp_config.json` names only that thread's hub server. One per hub and thread. |
+| `agy-runs/review/` | Where Gemini reviews a work order's change: no servers, and every tool refused. |
 | `rounds/<hub id>/T-0007.json`, `T-0007.log` | A review round's answers until the round ends, and the output of runs' review turns. Kept here, outside the project and owner-only (folders 0700, files 0600), so other reviewers can't read them; the answers file is removed when the round ends. |
 | `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
@@ -96,8 +101,8 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `LLM_HUB_HOME` | Where LLM Hub keeps its own files. | `~/.llm-hub` |
 | `LLM_HUB_CLAUDE` | Path of the `claude` command for runs and work orders. | Found on PATH |
 | `LLM_HUB_CODEX` | Path of the `codex` command for runs and work orders. | The copy in ChatGPT desktop |
-| `LLM_HUB_AGY` | Path of Antigravity's `agy` command for runs. | Found on PATH, or `~/.local/bin/agy` |
-| `LLM_HUB_GEMINI_MODEL` | The model Gemini's runs use, such as `gemini-4-hydrogen-low`. `agy models` lists them. | Antigravity's default |
+| `LLM_HUB_AGY` | Path of Antigravity's `agy` command for runs and work-order reviews. | Found on PATH, or `~/.local/bin/agy` |
+| `LLM_HUB_GEMINI_MODEL` | The model Gemini's runs and work-order reviews use, such as `gemini-4-hydrogen-low`. `agy models` lists them. | Antigravity's default |
 | `EDITOR` | Editor for post bodies when you leave out `-m`. | `vi` |
 | `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PROJECT_DIR` | Set by Claude Code for the servers it starts. `llm-hub serve` reads them to record where a thread came from. You don't set them. | Not set |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its chats. Runs look for Claude Code chats there. | `~/.claude` |
