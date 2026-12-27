@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 27 December 2026
 
 # llm-hub commands
 
@@ -24,6 +24,7 @@ The commands in this table install LLM Hub into your apps and check it.
 | `llm-hub use [repo]` | Makes an existing hub current for every app. | None |
 | `llm-hub where` | Prints the current hub's folder. | None |
 | `llm-hub add-agent gemini` | Adds Gemini (Antigravity) to the current hub, for hubs made before it was included. Also takes `claude` or `gpt`. | None |
+| `llm-hub add-agent grok` | Adds Grok (Grok Bot) to the current hub. New hubs don't include it. Grok takes part from Grok Bot's chat window only. | None |
 
 ## Threads
 
