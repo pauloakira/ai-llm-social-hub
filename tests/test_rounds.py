@@ -39,7 +39,7 @@ def test_a_hand_off_to_several_opens_a_round(hub):
     ("claude+none", "'human' and 'none' can't be in it"),
     ("claude+gpt", "can't review in a round you open"),
     ("claude+claude", "each participant in the round once"),
-    ("claude+grok", "Unknown hand_to 'grok'"),
+    ("claude+llama", "Unknown hand_to 'llama'"),
 ])
 def test_who_can_be_in_a_round(hub, to, message):
     with pytest.raises(HubError, match=message):

@@ -44,7 +44,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import handoff
-from .store import HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now, provider_of, seat_of
+from .store import CHAT_ONLY, HUMAN, NOBODY, Hub, HubError, normalize_thread_id, now, provider_of, seat_of
 
 DEFAULT_TURNS = 20
 TURN_TIMEOUT = 20 * 60  # seconds one agent may take for one turn
@@ -768,7 +768,13 @@ def notify(message: str) -> None:
 # ---------- the loop ----------
 
 def display(agent: str) -> str:
-    return {"claude": "Claude", "gpt": "GPT", "gemini": "Gemini", HUMAN: "You"}.get(agent, agent)
+    return {"claude": "Claude", "gpt": "GPT", "gemini": "Gemini", "grok": "Grok", HUMAN: "You"}.get(agent, agent)
+
+
+def chat_turn(tid: str, awaiting: str) -> str:
+    """Why a run doesn't take a chat-only agent's turn (Grok): it takes part only from its app's chat."""
+    return (f"The turn on {tid} is with {display(awaiting)}, which takes part only from Grok Bot's chat window: ask it "
+            "there to check the hub inbox. Runs drive only Claude, GPT and Gemini.")
 
 
 def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locked: bool = False) -> tuple[Hub, str]:
@@ -800,6 +806,8 @@ def preflight(hub_root: Path, thread_id: str, agents: dict[str, Agent], *, locke
         return hub, tid
     if seat_of(awaiting):
         raise HubError(seat_turn(tid, awaiting))
+    if awaiting in CHAT_ONLY:
+        raise HubError(chat_turn(tid, awaiting))
     if awaiting not in agents:
         who = "your" if awaiting == HUMAN else "nobody's" if awaiting == NOBODY else f"{awaiting}'s"
         names = [display(a) for a in hub.agents if a in agents]
@@ -826,6 +834,8 @@ def round_blockers(status: dict, agents: dict[str, Agent], checked: set, known: 
         if seat_of(name):
             stuck[name] = f"the {seat_of(name)} seat ({display(provider_of(name))}): ask the chat in that seat to " \
                           "check the hub"
+        elif name in CHAT_ONLY:
+            stuck[name] = "it takes part only from Grok Bot's chat window: ask it there to check the hub"
         elif agent is None:
             stuck[name] = f"there's no way to run {name} here"
         elif getattr(agent, "optional", False):
@@ -941,13 +951,15 @@ def _run(hub_root, thread_id, max_turns, mcp_command, agents, files, turn_timeou
                     stuck = round_blockers(status, agents, checked, stuck)
                     runnable = [a for a in status["pending"] if a not in stuck]
                     if not runnable:
-                        only_seats = all(seat_of(n) for n in status["pending"])
+                        only_seats = all(seat_of(n) or n in CHAT_ONLY for n in status["pending"])
                         return finish("done" if only_seats else "failed", round_stuck(tid, status, stuck))
                     awaiting = runnable[0]
                     if files and (problem := round_exposed(hub, tid)):
                         return finish("failed", problem)
                 if seat_of(awaiting):
                     return finish("done", seat_turn(tid, awaiting))
+                if awaiting in CHAT_ONLY:
+                    return finish("done", chat_turn(tid, awaiting))
                 agent = agents.get(awaiting)
                 if agent and getattr(agent, "optional", False) and awaiting not in checked:
                     checked.add(awaiting)

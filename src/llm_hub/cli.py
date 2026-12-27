@@ -147,7 +147,7 @@ def _llm_hub_command() -> str | None:
 
 
 STATUS_COLORS = {"added": "green", "updated": "yellow", "removed": "yellow", "present": "grey62", "absent": "grey62",
-                 "skipped": "grey50", "pending": "bold yellow", "upload": "bold yellow", "failed": "bold red",
+                 "skipped": "grey50", "pending": "bold yellow", "upload": "bold yellow", "manual": "bold yellow", "failed": "bold red",
                  "ok": "green", "warn": "bold yellow", "fail": "bold red", "skip": "grey50", "info": "grey62"}
 
 
@@ -158,7 +158,7 @@ def _table(rows: list[tuple[str, str, str]]):
     for col in ("Target", "Status", "Where"):
         table.add_column(col)
     for target, status, detail in rows:
-        table.add_row(target, f"[{STATUS_COLORS.get(status, '')}]{status}[/]", detail)
+        table.add_row(target, f"[{STATUS_COLORS.get(status, 'default')}]{status}[/]", detail)
     return table
 
 
@@ -200,6 +200,15 @@ def cmd_setup(args: argparse.Namespace) -> None:
         console.print(f"\n[bold yellow]Quit Claude (Cmd+Q) to finish Claude desktop.[/] Claude rewrites its config while it "
                       f"runs, so the entry can only be changed while it's closed. {when} in the background the moment "
                       "Claude quits, and Claude reopens by itself. Claude Code sessions don't need this.")
+    if any(s.target == "MCP · Grok Bot" and s.status == "manual" for s in steps) and not args.uninstall:
+        from .setup import grok_bot_values
+
+        console.print("\n[bold yellow]Grok Bot needs one step by hand[/] (it keeps its connectors in your xAI "
+                      "account, so setup can't add it). In Grok Bot, click the icon above your profile picture to "
+                      "open Connect apps, scroll to the bottom, click Add a custom connector, and fill in:")
+        for key, value in grok_bot_values(command):
+            console.print(f"   {key}: [bold]{value}[/]")
+        console.print("   Then click Add plugin. Add Grok to a hub with [bold]llm-hub add-agent grok[/].")
     if "upload" in by_status and not args.dry_run:
         zip_path = str(skill_zip_dir(home) / "llm-hub-claude-skill.zip")
         console.print(f"\n[bold yellow]Upload the skill to Claude's Chat tab:[/] in Claude, open Settings → "
@@ -335,6 +344,9 @@ def cmd_add_agent(args: argparse.Namespace) -> None:
         print(f"Added {args.agent} to {hub.root} (agents: {', '.join(hub.agents)}).")
         if args.agent == "gemini":
             print("Antigravity can now post here. If it isn't set up yet, run `llm-hub setup`, then restart Antigravity.")
+        elif args.agent == "grok":
+            print("Grok Bot can now post here, from its chat window only. If its connector isn't added yet, run "
+                  "`llm-hub setup` for the values to paste into Grok Bot.")
     else:
         print(f"{args.agent} is already on {hub.root}.")
 
@@ -607,8 +619,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("repo", nargs="?", default=".")
     p.set_defaults(func=cmd_use)
 
-    p = sub.add_parser("add-agent", help="add an agent, such as gemini (Antigravity), to an existing hub")
-    p.add_argument("agent", choices=["claude", "gpt", "gemini"])
+    p = sub.add_parser("add-agent", help="add an agent, such as gemini (Antigravity) or grok (Grok Bot), to a hub")
+    p.add_argument("agent", choices=["claude", "gpt", "gemini", "grok"])
     p.set_defaults(func=cmd_add_agent)
 
     p = sub.add_parser("where", help="print the current hub directory")

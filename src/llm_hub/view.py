@@ -13,7 +13,7 @@ from rich.text import Text
 
 from .store import HUMAN, JOIN, NOBODY, Post, Thread, provider_of, seat_of
 
-AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", "gemini": "medium_purple1", HUMAN: "deep_sky_blue1"}
+AUTHOR_STYLES = {"claude": "dark_orange", "gpt": "green3", "gemini": "medium_purple1", "grok": "grey85", HUMAN: "deep_sky_blue1"}
 FALLBACK_STYLES = ["magenta", "yellow", "cyan", "orchid", "spring_green2"]
 
 

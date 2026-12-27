@@ -58,7 +58,7 @@ def test_create_from_form_values(root):
 
 
 @pytest.mark.parametrize("change, message", [
-    ({"model": "grok"}, "^Model must be one of claude, gpt"),
+    ({"model": "llama"}, "^Model must be one of claude, gpt"),
     ({"name": "Docs Writer"}, "^Name must be lowercase"),
     ({"description": ""}, "^Add a one-line description"),
     ({"max_turns": "lots"}, "^Max turns must be a whole number"),
@@ -132,10 +132,10 @@ def test_stale_version_is_refused(root):
 def test_broken_file_is_listed_and_can_be_fixed(root):
     folder = orders.project_agents_dir(root)
     folder.mkdir()
-    (folder / "oops.md").write_text("---\nname: oops\nmodel: grok\ncolour: red\n---\n\nHi.\n")
+    (folder / "oops.md").write_text("---\nname: oops\nmodel: llama\ncolour: red\n---\n\nHi.\n")
     [entry] = agent_files(root, "oops")
     assert entry["error"] and entry["error"].startswith("Unknown header key(s) colour") and not entry["in_effect"]
-    assert entry["fields"] == {"name": "oops", "model": "grok"} and entry["extra_keys"] == ["colour"]
+    assert entry["fields"] == {"name": "oops", "model": "llama"} and entry["extra_keys"] == ["colour"]
     save_agent(root, fields(name="oops"), entry["instructions"], previous=("oops", "project"),
                expected_version=entry["version"])
     assert orders.get_agent(root, "oops").model == "claude"

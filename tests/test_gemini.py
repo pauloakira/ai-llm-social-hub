@@ -50,7 +50,7 @@ def test_an_older_hub_keeps_its_two_agents_until_gemini_is_added(tmp_path, confi
         assert again.max_turns == 5  # the rest of hub.yaml is kept
     old.reply("human", t.id, "over to gemini", "gemini")
     with pytest.raises(HubError, match="LLM Hub can add"):
-        old.add_agent("grok")
+        old.add_agent("llama")
 
 
 def test_gemini_seats_and_agent_names_stay_reserved(tmp_path, hub):

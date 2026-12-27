@@ -43,11 +43,13 @@ HUMAN = "human"
 NOBODY = "none"
 POST_TYPES = ("proposal", "question", "answer", "critique", "decision", "note")
 STATUSES = ("open", "resolved")
-# The agents LLM Hub knows how to reach: Claude (Claude Code, Claude desktop), GPT (ChatGPT desktop, Codex) and Gemini
-# (Antigravity). New hubs list all three; a hub keeps the agents its hub.yaml lists, so an older one gets Gemini only
-# when the human adds it (`llm-hub add-agent gemini`).
-KNOWN_AGENTS = ("claude", "gpt", "gemini")
-DEFAULT_CONFIG = {"agents": [*KNOWN_AGENTS, HUMAN], "max_turns": 8}
+# The agents LLM Hub knows how to reach: Claude (Claude Code, Claude desktop), GPT (ChatGPT desktop, Codex), Gemini
+# (Antigravity) and Grok (Grok Bot's chat window only). New hubs list the first three; a hub keeps the agents its
+# hub.yaml lists, so an older one gets Gemini, and any hub gets Grok, only when the human adds it
+# (`llm-hub add-agent gemini`, `llm-hub add-agent grok`). Grok needs manual steps in Grok Bot and a paid plan.
+KNOWN_AGENTS = ("claude", "gpt", "gemini", "grok")
+CHAT_ONLY = ("grok",)  # agents that take part only from their app's chat: runs and work orders never drive them
+DEFAULT_CONFIG = {"agents": [*(a for a in KNOWN_AGENTS if a not in CHAT_ONLY), HUMAN], "max_turns": 8}
 LEGACY_AGENTS = ["claude", "gpt", HUMAN]  # a hub.yaml that names no agents predates Gemini
 # Seats: named places on one thread, each for a provider, so several chats of the same app can take part. Only the
 # human declares them; a chat takes one with a joining note. Posts by a seat are by "<provider>/<seat>".

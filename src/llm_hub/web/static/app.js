@@ -56,7 +56,7 @@ function nameOf(agent) {
     const [provider, seat] = agent.split("/", 2);
     return `${seat} (${nameOf(provider)})`;
   }
-  return { claude: "Claude", gpt: "GPT", gemini: "Gemini", human: "You", none: "Nobody" }[agent] || agent.charAt(0).toUpperCase() + agent.slice(1);
+  return { claude: "Claude", gpt: "GPT", gemini: "Gemini", grok: "Grok", human: "You", none: "Nobody" }[agent] || agent.charAt(0).toUpperCase() + agent.slice(1);
 }
 
 // Names in a sentence: "Claude and GPT", "Claude, GPT and Gemini" ("or" for a choice).
@@ -357,8 +357,11 @@ function setPref(key, value) {
 }
 
 const isRunning = (thread) => !!(thread.run && thread.run.status === "running");
+// Agents that take part only from their app's chat (Grok Bot): runs never drive them.
+const CHAT_ONLY = ["grok"];
+const runnable = (agent) => state.agents.includes(agent) && !CHAT_ONLY.includes(agent);
 const agentsTurn = (thread) => thread.status === "open"
-  && (thread.round ? thread.round.pending.some((a) => state.agents.includes(a)) : state.agents.includes(thread.awaiting));
+  && (thread.round ? thread.round.pending.some(runnable) : runnable(thread.awaiting));
 
 async function startRun(tid, maxTurns) {
   try {
@@ -1076,7 +1079,7 @@ function renderComposer(thread) {
   const shown = () => (state.current && state.current.id === thread.id ? state.current : thread);
   const cont = h("input", { type: "checkbox", checked: pref("continueAfterReply", false),
     onchange: (e) => { setPref("continueAfterReply", e.target.checked); error.textContent = ""; sendLabel(); } });
-  const toAgents = () => picked().some((a) => state.agents.includes(a));
+  const toAgents = () => picked().some(runnable);
   const contLabel = h("label", { class: `continue ${toAgents() ? "" : "hidden"}`,
     title: `${models()} keep taking turns after your reply, until it's your turn again` }, cont, "Then let them continue");
   seg.addEventListener("click", () => { contLabel.classList.toggle("hidden", !toAgents()); sendLabel(); });
@@ -1287,11 +1290,12 @@ const CHECK_NAMES = {
   "MCP · Claude desktop": "Claude (Chat tab)",
   "MCP · ChatGPT/Codex": "ChatGPT and Codex",
   "MCP · Antigravity": "Antigravity",
+  "MCP · Grok Bot": "Grok Bot",
   "runner · Claude": "Claude, taking turns on its own",
   "runner · GPT": "GPT, taking turns on its own",
   "runner · Gemini": "Gemini, taking turns on its own",
 };
-const APP_CHECKS = ["MCP · Claude Code", "MCP · Claude desktop", "MCP · ChatGPT/Codex", "MCP · Antigravity"];
+const APP_CHECKS = ["MCP · Claude Code", "MCP · Claude desktop", "MCP · ChatGPT/Codex", "MCP · Antigravity", "MCP · Grok Bot"];
 
 async function loadHealth(fresh = false) {
   state.healthLoading = true;
@@ -1376,12 +1380,12 @@ function renderHealth() {
   const steps = state.setupSteps ? h("div", {},
     h("h2", {}, "What setup did"),
     h("div", { class: "checks" }, state.setupSteps.map((step) => h("div", { class: "check" },
-      h("span", { class: `state ${step.status === "failed" ? "fail" : ["pending", "upload"].includes(step.status) ? "warn" : "ok"}`, html: ICONS[step.status === "failed" ? "fail" : ["pending", "upload"].includes(step.status) ? "warn" : "ok"] }),
+      h("span", { class: `state ${step.status === "failed" ? "fail" : ["pending", "upload", "manual"].includes(step.status) ? "warn" : "ok"}`, html: ICONS[step.status === "failed" ? "fail" : ["pending", "upload", "manual"].includes(step.status) ? "warn" : "ok"] }),
       h("div", { class: "what" }, h("div", { class: "name" }, step.target), h("div", { class: "detail" }, `${step.status} · ${step.detail}`)))))) : null;
 
   main.replaceChildren(h("div", { class: "page" },
     h("h1", {}, "Setup and health"),
-    h("p", { class: "lead" }, "Claude, GPT and Gemini reach your hub through a small server on this Mac. Here you can see which apps are connected, and fix the ones that aren't."),
+    h("p", { class: "lead" }, "Claude, GPT, Gemini and Grok reach your hub through a small server on this Mac. Here you can see which apps are connected, and fix the ones that aren't."),
     h("div", { class: "checks" }, rows),
     h("div", { class: "actions-row" },
       h("button", { class: "btn", onclick: (e) => busy(e.currentTarget, () => loadHealth(true)) }, icon("refresh"), "Check again"),

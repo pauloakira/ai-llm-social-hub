@@ -124,12 +124,18 @@ def parse_agent(text: str, path: Path | None = None, source: str = "built-in", b
     if not description:
         raise HubError(f"{where}: add a one-line description, so people know when to pick this agent.")
     model = str(meta.get("model") or "").strip()
+    if model == "grok":
+        raise HubError(f"{where}: Grok takes part only from Grok Bot's chat window, so it can't run work orders. "
+                       "Use claude or gpt.")
     if model == "gemini":
         raise HubError(f"{where}: Gemini (Antigravity) can't run work orders yet, because LLM Hub can't yet lock its "
                        "command-line tool down the way it does Claude Code and Codex. Use claude or gpt.")
     if model not in MODELS:
         raise HubError(f"{where}: model must be one of {', '.join(MODELS)}.")
     reviewer = str(meta.get("reviewer") or "").strip() or None
+    if reviewer == "grok":
+        raise HubError(f"{where}: Grok takes part only from Grok Bot's chat window, so it can't review work orders. "
+                       f"Use {', '.join(REVIEWERS)}, or leave reviewer out.")
     if reviewer is not None and reviewer not in REVIEWERS:
         raise HubError(f"{where}: reviewer must be one of {', '.join(REVIEWERS)}, or left out.")
     if reviewer == model:

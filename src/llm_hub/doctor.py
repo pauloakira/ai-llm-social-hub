@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import desktop
-from .setup import SERVER, antigravity, claude_desktop, codex, skill_zip_dir, skills
+from .setup import GROK_BOT_CLIENT, SERVER, antigravity, grok_bot_app, grok_bot_values, claude_desktop, codex, skill_zip_dir, skills
 from .store import Hub, HubError
 
 TOOLS = {"inbox", "list_threads", "read_thread", "create_thread", "reply", "update_summary", "update_context", "propose_order",
@@ -211,6 +211,29 @@ def antigravity_mcp(home: Path, command: str) -> Check:
     return Check(name, "ok", "in the config; the server starts when Antigravity opens a conversation")
 
 
+def grok_bot_mcp(home: Path, resolve: Callable[[], Path], command: str) -> Check:
+    """Grok Bot keeps its connectors in the user's xAI account, so the doctor can't read them: it reports what the
+    hub server recorded the last time Grok Bot started it."""
+    from .server import last_client
+
+    name = "MCP · Grok Bot"
+    if grok_bot_app(home) is None:
+        return Check(name, "skip", "Grok Bot not found")
+    seen = last_client("grok")
+    if seen and seen.get("client") == GROK_BOT_CLIENT:
+        return Check(name, "ok", f"Grok Bot used the hub server (last seen {seen.get('seen')})")
+    try:
+        on_hub = "grok" in Hub(resolve()).agents
+    except (HubError, OSError):
+        on_hub = False
+    if not on_hub:
+        return Check(name, "skip", "Grok isn't on this hub (llm-hub add-agent grok adds it)")
+    values = "; ".join(f"{k}: {v}" for k, v in grok_bot_values(command))
+    return Check(name, "warn", "Grok Bot hasn't used the hub server yet",
+                 f"In Grok Bot, open Connect apps → Add a custom connector ({values}), then ask Grok Bot to check the "
+                 "hub inbox and allow the call.")
+
+
 def runner_agents(agents: dict | None = None) -> list[Check]:
     """Whether `llm-hub run` (and the app's "Let them continue") can drive each agent headless."""
     from . import runner
@@ -264,7 +287,7 @@ def run_doctor(home: Path, command: str | None, claude_bin: str | None, resolve:
     checks += installed_skills(home)
     checks.append(claude_chat_skill(home))
     for fn in (lambda: claude_code_mcp(claude_bin), lambda: claude_desktop_mcp(home, command), lambda: codex_mcp(home, command),
-               lambda: antigravity_mcp(home, command)):
+               lambda: antigravity_mcp(home, command), lambda: grok_bot_mcp(home, resolve, command)):
         try:
             checks.append(fn())
         except Exception as exc:  # one broken app config shouldn't hide the others
