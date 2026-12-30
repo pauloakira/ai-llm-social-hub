@@ -29,6 +29,9 @@ followUpQueueMode = "queue"
 """
 
 
+GROK = "MCP · Grok Bot"  # can't be set up by a file: its own tests are below
+
+
 @pytest.fixture
 def home(tmp_path):
     home = tmp_path / "home"
@@ -73,7 +76,7 @@ def desktop_config(home):
 def test_fresh_install_then_idempotent(home, claude_bin):
     steps = setup(home, claude_bin)
     chat = steps.pop("skill · Claude Chat tab")
-    assert {s.status for s in steps.values()} == {"added"}, steps
+    assert {s.status for t, s in steps.items() if t != GROK} == {"added"}, steps
     assert chat.status == "upload" and "Settings → Capabilities → Skills" in chat.detail
     assert "llm-hub/SKILL.md" in zipfile.ZipFile(home / ".llm-hub/skills/llm-hub-claude-skill.zip").namelist()
 
@@ -97,7 +100,7 @@ def test_fresh_install_then_idempotent(home, claude_bin):
     assert "You are **gemini**" in (home / ".gemini/config/skills/llm-hub/SKILL.md").read_text()
 
     again = setup(home, claude_bin)
-    assert {s.status for s in again.values()} == {"present"}, again
+    assert {s.status for t, s in again.items() if t != GROK} == {"present"}, again
 
 
 def test_new_command_path_updates_every_registration(home, claude_bin):
@@ -117,7 +120,7 @@ def test_dry_run_changes_nothing(home, claude_bin):
     before = (home / ".codex/config.toml").read_text(), desktop_config(home)
     steps = setup(home, claude_bin, dry_run=True)
     assert steps.pop("skill · Claude Chat tab").status == "upload"
-    assert {s.status for s in steps.values()} == {"added"}
+    assert {s.status for t, s in steps.items() if t != GROK} == {"added"}
     assert ((home / ".codex/config.toml").read_text(), desktop_config(home)) == before
     assert agy_config(home) == AGY_CONFIG
     assert not (home / ".claude/skills/llm-hub").exists() and not (home / ".llm-hub").exists()
@@ -126,13 +129,13 @@ def test_dry_run_changes_nothing(home, claude_bin):
 def test_uninstall_removes_everything_and_keeps_the_rest(home, claude_bin):
     setup(home, claude_bin)
     steps = setup(home, claude_bin, uninstall=True)
-    assert {s.status for s in steps.values()} == {"removed"}, steps
+    assert {s.status for t, s in steps.items() if t != GROK} == {"removed"}, steps
     assert not (home / ".claude/skills/llm-hub").exists() and not (home / ".llm-hub/skills").exists()
     assert "llm-hub" not in desktop_config(home)["mcpServers"]
     codex = tomllib.loads((home / ".codex/config.toml").read_text())
     assert "llm-hub" not in codex["mcp_servers"] and codex["mcp_servers"]["node_repl"]["env"] == {"A": "1"}
     assert agy_config(home) == AGY_CONFIG and not (home / ".gemini/config/skills/llm-hub").exists()
-    assert {s.status for s in setup(home, claude_bin, uninstall=True).values()} == {"absent"}
+    assert {s.status for t, s in setup(home, claude_bin, uninstall=True).items() if t != GROK} == {"absent"}
 
 
 def test_running_claude_desktop_is_deferred_not_edited(home, claude_bin):
@@ -180,7 +183,7 @@ def test_setup_command_starts_the_finisher_only_when_pending(monkeypatch, home, 
 
 def test_missing_apps_are_skipped(tmp_path):
     steps = {s.target: s for s in run_setup(tmp_path, CMD, None, claude_running=False)}
-    assert {s.status for s in steps.values()} == {"skipped"}
+    assert {s.status for t, s in steps.items() if t != GROK} == {"skipped"}
 
 
 def test_bundled_skills_and_zips(tmp_path):

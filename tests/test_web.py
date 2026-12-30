@@ -435,7 +435,7 @@ def test_agent_editor_api(client, hub, tmp_path, monkeypatch):
     assert rows["default"]["source"] == "built-in" and rows["default"]["label"] == "built-in"
 
     form = {"name": "docs-writer", "description": "Writes docs.", "model": "gpt", "max_turns": "12"}
-    bad = client.post("/api/agents", json={"fields": {**form, "model": "grok"}, "instructions": "Be brief."})
+    bad = client.post("/api/agents", json={"fields": {**form, "model": "llama"}, "instructions": "Be brief."})
     assert bad.status_code == 400 and bad.json()["error"].startswith("Model must be one of")
     made = client.post("/api/agents", json={"fields": form, "instructions": "Be brief."}).json()
     [file] = made["files"]
@@ -469,7 +469,7 @@ def test_agent_editor_api(client, hub, tmp_path, monkeypatch):
     assert client.post("/api/agents/default/delete", json={"source": "built-in"}).status_code == 400
 
     # A broken file is listed with its reason.
-    (hub.root / "agents" / "oops.md").write_text("---\nname: oops\ndescription: x\nmodel: grok\n---\n\nHi.\n")
+    (hub.root / "agents" / "oops.md").write_text("---\nname: oops\ndescription: x\nmodel: llama\n---\n\nHi.\n")
     rows = {r["name"]: r for r in client.get("/api/agents").json()["rows"]}
     assert rows["oops"]["problem"].startswith("Model must be one of") and rows["oops"]["broken_source"] == "project"
     assert client.get("/api/agents/nobody").status_code == 400

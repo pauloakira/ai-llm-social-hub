@@ -22,6 +22,7 @@ APPS = {  # app key -> (name, what to do)
     "codex": ("ChatGPT desktop or Codex", "quit ChatGPT desktop (or the Codex session) and open it again"),
     "antigravity": ("Antigravity", "quit Antigravity and open it again"),
     "agy": ("an `agy` session", "start a new `agy` session"),
+    "grok-bot": ("Grok Bot", "quit Grok Bot and open it again"),
     "unknown": ("another app", "restart the app that started it"),
 }
 
@@ -84,6 +85,8 @@ def app_of_process(pid: int, parents: dict[int, tuple[int, str]]) -> str:
             return "claude-code"
         if name == "agy":
             return "agy"
+        if "/Grok Bot.app/" in exe:  # its helper process, then Grok Bot itself
+            return "grok-bot"
         if "/Antigravity.app/" in exe or name == "language_server":
             return "antigravity"
         if name == "codex" or "/ChatGPT.app/" in exe or "/Codex.app/" in exe:

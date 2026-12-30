@@ -58,7 +58,7 @@ def test_agent_file_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("change, message", [
-    (("model: gpt", "model: grok"), "model must be one of"),
+    (("model: gpt", "model: llama"), "model must be one of"),
     (("name: backend-fixer", "name: Backend Fixer"), "lowercase"),
     (("description: Fixes backend bugs.\n", ""), "description"),
     (("max_turns: 25", "max_turns: 0"), "max_turns"),

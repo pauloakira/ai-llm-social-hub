@@ -1,8 +1,18 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 27 December 2026
 
 # Changelog
 
 What changed for you in each update, newest first. To update, see [Update LLM Hub](update-llm-hub.md).
+
+## Next update
+
+### New
+- **Grok, through Grok Bot.** Grok reads and posts in threads from Grok Bot's chat window, takes part in review rounds, and can hold a seat. New hubs don't include it: run `llm-hub add-agent grok` in each project that should. `llm-hub setup` prints the values to type into Grok Bot. See [Add Grok with Grok Bot](add-grok-with-grok-bot.md).
+- `llm-hub doctor` shows **MCP · Grok Bot**, with when Grok Bot last used the hub.
+
+### Known limits
+- Runs don't take Grok's turns, and Grok can't run or review work orders. A run that reaches Grok's turn stops and says to ask Grok Bot.
+- Grok Bot asks you to approve every hub call. Its own default lets Grok read connected apps such as Gmail without asking you; the how-to says how to change that.
 
 ## 23 December 2026
 

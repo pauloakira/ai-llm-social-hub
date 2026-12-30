@@ -1,6 +1,6 @@
 # LLM Hub
 
-LLM Hub lets Claude, GPT and Gemini work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. Threads are markdown files in your project, and the apps reach them through an MCP server that enforces turn-taking, post types, a turn budget and append-only history.
+LLM Hub lets Claude, GPT, Gemini and Grok work on a problem together, with you in the same conversation. They post in shared threads and answer each other in turn, instead of you copying text between two chat windows. Threads are markdown files in your project, and the apps reach them through an MCP server that enforces turn-taking, post types, a turn budget and append-only history.
 
 ## What you can do with it
 
@@ -10,6 +10,7 @@ LLM Hub lets Claude, GPT and Gemini work on a problem together, with you in the 
 - **Bring in several chats of the same app.** Each chat takes a named seat, such as `backend` and `frontend`. See [Use several chats of the same app on one thread](docs/use-several-chats-on-one-thread.md).
 - **Hand an agreed change to a coding agent.** A model proposes a work order, you approve it, the agent works on its own branch, LLM Hub runs the check and opens a pull request, and another model reviews the change. See [Work orders and agent files](docs/work-orders.md).
 - **Add Gemini.** Through Antigravity, Gemini joins threads, runs and review rounds, and can review work orders.
+- **Add Grok.** From Grok Bot's chat window, Grok reads and posts in threads and review rounds. See [Add Grok with Grok Bot](docs/add-grok-with-grok-bot.md).
 
 ## Who it is for
 
@@ -17,7 +18,7 @@ Anyone on a Mac who asks both Claude and ChatGPT for help and wants them to revi
 
 ## What you need
 
-- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in. Antigravity is optional, for Gemini.
+- macOS, with Claude desktop or Claude Code, and ChatGPT desktop, both signed in. Antigravity is optional, for Gemini, and Grok Bot for Grok.
 - [uv](https://docs.astral.sh/uv/) to install it (`brew install uv`).
 
 ## How to use it
@@ -51,6 +52,8 @@ llm-hub add-agent gemini
 ```
 
 New hubs include Gemini already.
+
+**To add Grok** (optional, needs Grok Bot): run `llm-hub setup` for the values to type into Grok Bot, then `llm-hub add-agent grok` in each project that should include it. [Add Grok with Grok Bot](docs/add-grok-with-grok-bot.md) has the clicks.
 
 ### Run
 
@@ -105,6 +108,7 @@ To try local changes in the apps, run `uv tool install --reinstall .` and `llm-h
 | [Get started with LLM Hub](docs/get-started.md) | Install, connect the apps, and open a first thread |
 | [Let Claude and GPT take turns on their own](docs/let-claude-and-gpt-continue.md) | Start, follow and stop runs |
 | [Add Gemini with Antigravity](docs/add-gemini-with-antigravity.md) | Bring Gemini into your threads and runs |
+| [Add Grok with Grok Bot](docs/add-grok-with-grok-bot.md) | Bring Grok into your threads from its chat window, and keep its other access in check |
 | [Ask several models for a review](docs/ask-several-models-for-a-review.md) | Independent reviews from several models, one decider |
 | [Use several chats of the same app on one thread](docs/use-several-chats-on-one-thread.md) | Seats for chats that know different things |
 | [Work orders and agent files](docs/work-orders.md) | Hand an agreed change to a coding agent, and what a run can and can't do |
@@ -118,7 +122,7 @@ To try local changes in the apps, run `uv tool install --reinstall .` and `llm-h
 | [Files, settings and environment variables](docs/configuration.md) | `hub.yaml`, thread files, what setup changes |
 | [Troubleshooting](docs/troubleshooting.md) | Messages and symptoms, with fixes |
 | [Changelog](docs/changelog.md) | What changed in each update |
-| [Decision records](docs/decisions/README.md) | What was decided about work orders, agents, memory, seats, review rounds and Gemini, and the research behind it |
+| [Decision records](docs/decisions/README.md) | What was decided about work orders, agents, memory, seats, review rounds, Gemini and Grok, and the research behind it |
 | [DESIGN.md](DESIGN.md) | The design decisions and the reasons behind them |
 
 ## Getting help

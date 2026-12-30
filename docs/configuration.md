@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 27 December 2026
 
 # Files, settings and environment variables
 
@@ -40,7 +40,7 @@ When a model writes to a thread from a chat (not during a run), the hub server n
 
 | Field | What it holds |
 |---|---|
-| `kind` | `claude-code` when Claude Code started the server, `codex` for GPT, `antigravity` for Gemini, `unknown` otherwise (such as Claude desktop's Chat tab). |
+| `kind` | `claude-code` when Claude Code started the server, `codex` for GPT, `antigravity` for Gemini, `grok-bot` for Grok, `unknown` otherwise (such as Claude desktop's Chat tab). |
 | `session_id` | The chat's ID: Claude Code's session ID, from `CLAUDE_CODE_SESSION_ID`, or the ID Codex or Antigravity sends with each call. `null` when the app doesn't give one. |
 | `cwd` | Claude Code's project folder (`CLAUDE_PROJECT_DIR`, else the server's folder). `null` without a session ID. |
 | `at` | When the write happened. |
@@ -89,6 +89,7 @@ These files live in `~/.llm-hub/`, or in `$LLM_HUB_HOME` if you set it.
 | `no-files/` | An empty folder that runs with `--no-files` start in. |
 | `agy-runs/<id>/` | Where a Gemini run's turn starts: its `.agents/mcp_config.json` names only that thread's hub server. One per hub and thread. |
 | `agy-runs/review/` | Where Gemini reviews a work order's change: no servers, and every tool refused. |
+| `clients/<agent>.json` | Which app last started the hub server for that agent, its version and when, such as `grok-bot-desktop`. `llm-hub doctor` and `setup` read it to tell whether Grok Bot is connected. |
 | `rounds/<hub id>/T-0007.json`, `T-0007.log` | A review round's answers until the round ends, and the output of runs' review turns. Kept here, outside the project and owner-only (folders 0700, files 0600), so other reviewers can't read them; the answers file is removed when the round ends. |
 | `worktrees/<repo>-<id>/<order>-<title>/` | The copy a work order's agent works in, on the order's branch. Kept after the run; remove one with `git worktree remove <path>` from the project. |
 
@@ -118,6 +119,7 @@ The current hub is chosen in this order: `--root`, then `$HUB_ROOT`, then the hu
 | Claude desktop, Chat tab | `~/Library/Application Support/Claude/claude_desktop_config.json`, written the moment Claude quits if it's running | `mcpServers.llm-hub` → `llm-hub serve --agent claude` |
 | ChatGPT desktop / Codex | `~/.codex/config.toml` | `[mcp_servers.llm-hub]` → `llm-hub serve --agent gpt` |
 | Antigravity, its app and `agy` | `~/.gemini/config/mcp_config.json` | `mcpServers.llm-hub` → `llm-hub serve --agent gemini` |
+| Grok Bot | Your xAI account. Setup can't write it: it prints the values, and you add them in Grok Bot → **Connect apps** → **Add a custom connector** | `llm-hub serve --agent grok` |
 | Skills | `~/.claude/skills/llm-hub/`, `~/.codex/skills/llm-hub/`, `~/.gemini/config/skills/llm-hub/` | Copied from the package |
 | Skill for Claude's Chat tab | `~/.llm-hub/skills/llm-hub-claude-skill.zip` | You upload it in Claude → Settings → Capabilities → Skills |
 | The LLM Hub app | `~/Applications/LLM Hub.app` | Opens `llm-hub app` |

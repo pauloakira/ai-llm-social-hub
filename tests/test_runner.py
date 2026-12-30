@@ -24,7 +24,7 @@ FAKE_TURN = textwrap.dedent("""
     root, tid, me, mode = sys.argv[1:5]
     sid, how = (sys.argv[5:7] + ["", ""])[:2]  # a saved session: its ID and "new" or "resume"
     h = Hub(Path(root)); t = h.get(tid)
-    other = "gemini" if mode == "to-gemini" else "gpt" if me == "claude" else "claude"
+    other = {"to-gemini": "gemini", "to-grok": "grok"}.get(mode) or ("gpt" if me == "claude" else "claude")
     # Sessions stand in for the CLIs' saved chats: a file per session that remembers its earlier turns.
     store = Path(root) / "fake-sessions"
     memory = ""

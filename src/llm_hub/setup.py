@@ -36,7 +36,7 @@ CODEX_BLOCK = re.compile(r"(?ms)^\[mcp_servers\.llm-hub\][^\n]*\n.*?(?=^\[(?!mcp
 @dataclass
 class Step:
     target: str
-    status: str  # added | updated | present | removed | absent | skipped | pending | upload | failed
+    status: str  # added | updated | present | removed | absent | skipped | pending | upload | manual | failed
     detail: str = ""
 
 
@@ -297,6 +297,37 @@ def _launcher_files(command: str) -> dict[str, bytes]:
             "Contents/Resources/AppIcon.icns": icon}
 
 
+GROK_BOT_CLIENT = "grok-bot-desktop"  # the clientInfo name Grok Bot sends when it starts a server
+def grok_bot_app(home: Path) -> Path | None:
+    """Grok Bot's data folder, which it makes when it first opens; None if it has never run here."""
+    path = home / "Library" / "Application Support" / "Grok Bot"
+    return path if path.is_dir() else None
+
+
+def grok_bot_values(command: str) -> list[tuple[str, str]]:
+    """What to type in Grok Bot's custom connector form. Grok Bot keeps its connectors in the user's xAI account, not
+    in a file, so setup can only show these."""
+    return [("Name", SERVER), ("Type", "Command"), ("Run on", "This computer"), ("Command", command),
+            ("Arguments", "serve, --agent, grok (one per field)")]
+
+
+def grok_bot(home: Path, command: str, uninstall: bool) -> Step:
+    """Grok Bot's connector can't be written by setup: this step says what to add (or remove) by hand."""
+    target = "MCP · Grok Bot"
+    if grok_bot_app(home) is None:
+        return Step(target, "skipped", "Grok Bot not found")
+    if uninstall:
+        return Step(target, "manual", f"remove the {SERVER} connector in Grok Bot → Connect apps")
+    from .server import last_client
+
+    seen = last_client("grok")
+    if seen and seen.get("client") == GROK_BOT_CLIENT:
+        return Step(target, "present", f"Grok Bot connected (last seen {seen.get('seen')})")
+    values = "; ".join(f"{k}: {v}" for k, v in grok_bot_values(command))
+    return Step(target, "manual", f"add it by hand in Grok Bot → Connect apps → Add a custom connector ({values}), "
+                                  "then add Grok to a hub with `llm-hub add-agent grok`")
+
+
 def app_launcher(home: Path, command: str, dry_run: bool, uninstall: bool) -> Step:
     target = "app · LLM Hub.app"
     if not (home / "Library").is_dir():
@@ -338,6 +369,7 @@ def run_setup(
         ("MCP · Claude desktop", lambda: claude_desktop(home, command, dry_run, uninstall, running, claude_loaded)),
         ("MCP · ChatGPT/Codex", lambda: codex(home, command, dry_run, uninstall)),
         ("MCP · Antigravity", lambda: antigravity(home, command, dry_run, uninstall)),
+        ("MCP · Grok Bot", lambda: grok_bot(home, command, uninstall)),
         ("app · LLM Hub.app", lambda: app_launcher(home, command, dry_run, uninstall)),
     ):
         try:

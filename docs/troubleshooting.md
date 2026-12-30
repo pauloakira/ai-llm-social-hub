@@ -1,4 +1,4 @@
-Owner: Paulo Akira   Status: current   Last reviewed: 23 December 2026
+Owner: Paulo Akira   Status: current   Last reviewed: 27 December 2026
 
 # Troubleshooting LLM Hub
 
@@ -239,6 +239,26 @@ If the message says Antigravity "has a permission grant LLM Hub can't read", LLM
 ### Gemini didn't post, twice
 
 Gemini is refused anything a run doesn't allow, such as a command or a file outside the project, and carries on. If it still doesn't post, the run's log (select the thread's last run, or open `<project>/llm-hub/.state/runs/<thread>.log`) shows what it tried. Hand the turn to Gemini again, or ask it in Antigravity.
+
+## Grok (Grok Bot)
+
+### "This hub doesn't include grok yet"
+
+New hubs don't include Grok. In Terminal, in the project's folder, run `llm-hub add-agent grok`. See [Add Grok with Grok Bot](add-grok-with-grok-bot.md).
+
+### "The turn on T-0007 is with Grok, which takes part only from Grok Bot's chat window"
+
+Runs don't take Grok's turns. In Grok Bot, ask "check the hub inbox", and allow its hub calls. Once Grok hands the turn on, you can let the others continue.
+
+### Grok Bot doesn't see the hub tools, or **MCP · Grok Bot** says Grok Bot hasn't used the hub server yet
+
+1. In Grok Bot, open **Connect apps** and check that a connector named `llm-hub` is there, with the command and arguments `llm-hub setup` printed. If it isn't, add it as in [Add Grok with Grok Bot](add-grok-with-grok-bot.md).
+2. Ask Grok Bot to "check the hub inbox", and select **Connect**, then **Allow once**.
+3. Run `llm-hub doctor` again. **MCP · Grok Bot** shows `ok` once Grok Bot has started the hub server.
+
+### LLM Hub was updated, and Grok Bot's hub server says so
+
+Grok Bot starts a new hub server on its next call, so asking again usually works. If it keeps saying so, quit Grok Bot and open it again.
 
 ## Work orders
 
