@@ -130,6 +130,12 @@ def setup(tmp_path, monkeypatch):
     return hub, repo, thread, script
 
 
+def no_github(monkeypatch):
+    """Ask for a pull request without this Mac's gh: signed in, but any real call fails the test."""
+    monkeypatch.setattr(execute, "gh_problem", lambda: None)
+    monkeypatch.setattr(execute, "find_gh", lambda: None)
+
+
 def approved(hub, thread, check="python3 check.py", **kw):
     kw.setdefault("files", ["calc.py"])
     order, _, _ = hub.propose_order(HUMAN, thread.id, "Make add add", "add must return a + b.",
@@ -373,7 +379,8 @@ def test_time_budget_is_enforced(setup):
     assert why == "time budget" and time.monotonic() - start < 10
 
 
-def test_stop_ends_the_agent_and_opens_nothing(setup):
+def test_stop_ends_the_agent_and_opens_nothing(setup, monkeypatch):
+    no_github(monkeypatch)
     hub, _, thread, script = setup
     order = approved(hub, thread)
     result = {}
@@ -612,7 +619,8 @@ def test_a_check_that_times_out_leaves_nothing_running(tmp_path):
 
 
 @pytest.mark.skipif(not Path(execute.SANDBOX_EXEC).exists(), reason="needs macOS sandbox-exec")
-def test_stop_during_the_check_stops_it(setup):
+def test_stop_during_the_check_stops_it(setup, monkeypatch):
+    no_github(monkeypatch)
     hub, _, thread, script = setup
     order = approved(hub, thread, check="sleep 27.1828")
 
