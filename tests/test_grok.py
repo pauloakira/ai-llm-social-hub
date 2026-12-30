@@ -149,7 +149,16 @@ def test_the_setup_command_prints_the_values(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("LLM_HUB_HOME", str(tmp_path / "hub-home"))
     home = tmp_path / "home"
     (home / "Library" / "Application Support" / "Grok Bot").mkdir(parents=True)
-    monkeypatch.setattr(cli.Path, "home", classmethod(lambda cls: home))
+    from llm_hub import desktop
+
+    # Run only against the fake home: no real claude on PATH (setup would register the hub in the real
+    # ~/.claude.json), no Claude desktop finisher, and no Finder window.
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(cli.shutil, "which", lambda name, *a, **k: None)
+    monkeypatch.setattr(cli.sys, "platform", "test")
+    monkeypatch.setattr(desktop, "pids", lambda: [])
+    monkeypatch.setattr(desktop, "start", lambda *a: pytest.fail("started the Claude desktop finisher"))
     monkeypatch.setattr(setup, "claude_desktop_running", lambda: False)
     monkeypatch.setattr(cli, "_restart_text", lambda: "1. Restart.")
     cli.main(["setup", "--command", "/opt/llm-hub"])
